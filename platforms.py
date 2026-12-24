@@ -37,7 +37,10 @@ class BotAPI:  # تلگرام و بله (API یکسان)
         except Exception as e: print(self.name, "download", e); return None
     def forward(self, to, from_chat, msg_id):
         r = self.call("copyMessage", chat_id=to, from_chat_id=from_chat, message_id=msg_id)
-        if not r.get("ok"): self.call("forwardMessage", chat_id=to, from_chat_id=from_chat, message_id=msg_id)
+        if not r.get("ok"): r = self.call("forwardMessage", chat_id=to, from_chat_id=from_chat, message_id=msg_id)
+        return (r.get("result") or {}).get("message_id")
+    def delete(self, chat, msg_id):
+        return bool(self.call("deleteMessage", chat_id=chat, message_id=msg_id).get("ok"))
     def poll(self):
         r = self.call("getUpdates", offset=self.offset, timeout=30)
         if not r: time.sleep(3)
@@ -111,7 +114,12 @@ class Rubika:
         try: return requests.get(url, timeout=120).content
         except Exception as e: print("rubika download", e); return None
     def forward(self, to, from_chat, msg_id):
-        self.call("forwardMessage", from_chat_id=from_chat, message_id=msg_id, to_chat_id=to)
+        return self.call("forwardMessage", from_chat_id=from_chat, message_id=msg_id, to_chat_id=to).get("new_message_id")
+    def delete(self, chat, msg_id):
+        try:
+            r = requests.post(self.base + "deleteMessage", json={"chat_id": chat, "message_id": msg_id}, timeout=30).json()
+            return r.get("status") == "OK"
+        except Exception: return False
     def poll(self):
         p = {"limit": 50}
         if self.offset: p["offset_id"] = self.offset
