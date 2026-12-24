@@ -1,4 +1,4 @@
-"""ربات هوشمند کافی‌نت دیجی‌تک — نسخه ۳ (تلگرام، بله و روبیکا با یک کد)
+"""ربات هوشمند کافی‌نت دیجی‌تک — نسخه ۴ (ویرایش قیمت، گزارش فروش اکسل، دستیار هوشمند) (تلگرام، بله و روبیکا با یک کد)
 
 مسیر مشتری: منو/جستجو ← اطلاعات و مدارک ← فاکتور (با کد تخفیف و اعتبار معرفی) ← رسید کارت‌به‌کارت ←
 تأیید مدیر ← (کد پیامکی در صورت نیاز) ← انجام ← تحویل نتیجه ← امتیازدهی.
@@ -15,6 +15,7 @@ try:
     import invoice as INV
 except Exception:
     INV = None
+import jdate as J, reports as REP, assistant as AI
 
 SETTINGS = "settings.json"
 ADMIN_CODE = str(random.randint(100000, 999999))
@@ -47,6 +48,24 @@ def wizard():
     save_settings(st); return load_settings()
 
 SERV = {s["id"]: s for s in C.SERVICES}
+DEFAULT_PRICE = {k: v.get("price") for k, v in SERV.items()}
+PRICES_FILE = "prices.json"   # قیمت‌هایی که مدیر دستی در ربات تغییر می‌دهد (با به‌روزرسانی پاک نمی‌شود)
+def load_prices():
+    try: d = json.load(open(PRICES_FILE, encoding="utf-8"))
+    except Exception: d = {}
+    for k, v in d.items():
+        if k in SERV: SERV[k]["price"] = v or None
+    return d
+def save_price(sid, price):
+    d = load_prices()
+    if price == "default": d.pop(sid, None); SERV[sid]["price"] = DEFAULT_PRICE.get(sid)
+    else: d[sid] = price; SERV[sid]["price"] = price or None
+    json.dump(d, open(PRICES_FILE, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+load_prices()
+def ai_cfg(): return load_settings().get("AI") or {}
+def to_int(t):
+    d = re.sub(r"\D", "", (t or "").translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")))
+    return int(d) if d else None
 CATS = dict(getattr(C, "CATEGORIES", []))
 FA = {"filling": "در حال تکمیل", "awaiting_payment": "منتظر پرداخت", "awaiting_review": "در حال بررسی رسید",
       "approved": "پرداخت تأیید شد، در حال انجام", "awaiting_quote": "در انتظار تعیین قیمت", "done": "انجام شد ✅", "cancelled": "لغو شده"}
@@ -67,7 +86,7 @@ CREATE TABLE IF NOT EXISTS users(platform TEXT, user_id TEXT, chat_id TEXT, join
   credit INTEGER DEFAULT 0, ref_paid INTEGER DEFAULT 0, PRIMARY KEY(platform, user_id));
 """)
 for col, typ in (("amount", "INTEGER"), ("paid_at", "REAL"), ("done_at", "REAL"), ("rating", "INTEGER"),
-                 ("reminded", "INTEGER DEFAULT 0"), ("discount", "INTEGER DEFAULT 0"), ("quote", "INTEGER")):
+                 ("reminded", "INTEGER DEFAULT 0"), ("discount", "INTEGER DEFAULT 0"), ("quote", "INTEGER"), ("customer", "TEXT")):
     try: db.execute(f"ALTER TABLE orders ADD COLUMN {col} {typ}")
     except sqlite3.OperationalError: pass
 db.commit()
@@ -93,6 +112,7 @@ class Shop:
         self.sessions, self.waiting_code, self.admin_send = {}, {}, {}
         self.wait_discount, self.wait_support, self.wait_broadcast = set(), set(), set()
         self.last_order, self.pending_fwd, self.wait_quote = {}, {}, {}
+        self.wait_ai, self.wait_price = set(), {}
 
     # ---------- داده ----------
     def get(self, oid):
@@ -125,6 +145,7 @@ class Shop:
         b = [[(t, "cat:" + k)] for k, t in CATS.items()] if CATS else \
             [[(f'{s["title"]} — {ptxt(s)}', "svc:" + s["id"])] for s in C.SERVICES]
         b.append([("📦 سفارش‌های من", "my"), ("🎁 معرفی به دوستان", "ref")])
+        b.insert(0, [("🤖 دستیار هوشمند (سؤال بپرسید)", "ai")])
         b.append([("💬 پشتیبانی", "support"), ("❓ سؤالات متداول", "faq")])
         hours = "" if in_work_hours() else f"\n🌙 الان خارج از ساعت کاری هستیم ({WORK[0]} تا {WORK[1]})؛ سفارش ثبت می‌شود و اول وقت انجام می‌شود."
         self.send(chat, f"به ربات {C.SHOP_NAME} خوش آمدید 🌹\nهمه‌ی کارهای کافی‌نتی شما، بدون مراجعه حضوری، از همین‌جا انجام می‌شود."
@@ -272,6 +293,8 @@ class Shop:
             if has_file:
                 for a in self.admins: self.api.forward(a, chat, mid)
             return self.send(chat, "پیام شما به پشتیبانی رسید ✅ پاسخ همین‌جا برایتان می‌آید.")
+        if uid in self.wait_ai and text and not text.startswith("/") and uid not in self.sessions:
+            return self.assist(chat, text)
         if uid in self.wait_discount and text:
             self.wait_discount.discard(uid)
             return self.apply_discount(chat, uid, text)
@@ -291,8 +314,15 @@ class Shop:
         if m: return self.send(chat, self.status_text(m.group(0), uid))
         if oid and not text: return self.send(chat, f"سفارش {oid} منتظر پرداخت است. لطفاً عکس رسید را بفرستید.")
         if text and self.search(chat, text): return
+        if text and len(text) > 2 and not oid: return self.assist(chat, text)
         if oid: return self.send(chat, f"سفارش {oid} منتظر پرداخت است. لطفاً عکس رسید کارت‌به‌کارت را بفرستید.")
         self.menu(chat)
+
+    def assist(self, chat, text):
+        ans, svcs = AI.answer(text, ai_cfg(), C.SERVICES, CATS, ptxt, C.SHOP_NAME)
+        b = [[(f"📝 ثبت سفارش: {s['title']}", "svc:" + s["id"])] for s in svcs]
+        b.append([("🔙 منوی اصلی", "home")])
+        self.send(chat, "🤖 " + ans + "\n\n(سؤال دیگری دارید؟ همین‌جا بنویسید.)", b)
 
     def apply_discount(self, chat, uid, code):
         oid = self.pending(uid)
@@ -306,7 +336,11 @@ class Shop:
     # ---------- رویداد دکمه ----------
     def on_btn(self, chat, uid, d):
         uid = str(uid); self.register(uid, chat)
-        if d == "home": return self.menu(chat)
+        if d == "home": self.wait_ai.discard(uid); return self.menu(chat)
+        if d == "ai":
+            self.wait_ai.add(uid)
+            return self.send(chat, "🤖 دستیار هوشمند دیجی‌تک\nسؤالتان را بنویسید؛ مثلاً «برای وام ازدواج چه مدارکی لازم است؟» یا «سوءپیشینه چقدر می‌شود؟»",
+                             [[("🔙 منوی اصلی", "home")]])
         if d.startswith("cat:"): return self.cat_menu(chat, d[4:])
         if d.startswith("svc:") and d[4:] in SERV:
             o = {"id": "DT" + str(random.randint(100000, 999999)), "user": uid, "service": d[4:], "data": {}, "status": "filling"}
@@ -352,6 +386,17 @@ class Shop:
             return
         if uid in self.admins:
             if d.startswith("adm:"): return self.admin_panel(chat, uid, d[4:])
+            if d.startswith("pcat:"): return self.price_cat(chat, d[5:])
+            if d.startswith("pedit:") and d[6:] in SERV:
+                sid = d[6:]; self.wait_price[uid] = sid; s = SERV[sid]
+                dp = DEFAULT_PRICE.get(sid)
+                return self.send(chat, f"✏️ {s['title']}\nقیمت فعلی: {ptxt(s)}\nقیمت تعرفه: {fmt(dp) + ' تومان' if dp else 'توافقی'}\n\n"
+                                       "قیمت جدید را به تومان بفرستید (فقط عدد). عدد ۰ یعنی «توافقی».",
+                                 [[("↩️ برگشت به قیمت تعرفه", "pdef:" + sid)], [("🔙 لغو", "adm:prices")]])
+            if d.startswith("pdef:") and d[5:] in SERV:
+                self.wait_price.pop(uid, None); save_price(d[5:], "default")
+                return self.send(chat, f"✅ قیمت «{SERV[d[5:]]['title']}» به تعرفه برگشت: {ptxt(SERV[d[5:]])}", [[("✏️ ادامه ویرایش", "adm:prices")]])
+            if d.startswith("rep:"): return self.report(chat, d[4:])
             if ":" in d: self.admin_action(chat, *d.split(":", 1))
 
     # ---------- مدیر ----------
@@ -365,6 +410,25 @@ class Shop:
             self.admin_action(chat, cmd[1:], parts[1]); return True
         if cmd == "/send" and len(parts) > 1:
             self.admin_send[uid] = parts[1]; self.send(chat, "فایل یا متن نتیجه را بفرستید."); return True
+        if uid in self.wait_price and text and not text.startswith("/"):
+            n = to_int(text)
+            if n is None: self.send(chat, "فقط عدد بفرستید (به تومان). ۰ یعنی توافقی."); return True
+            sid = self.wait_price.pop(uid); save_price(sid, n)
+            s = SERV[sid]
+            self.send(chat, f"✅ قیمت «{s['title']}» شد: {ptxt(s)}", [[("✏️ ادامه ویرایش", "pcat:" + s["cat"])], [("🔙 پنل مدیریت", "adm:home")]])
+            return True
+        if cmd == "/setprice" and len(parts) > 2 and parts[1] in SERV and to_int(parts[2]) is not None:
+            save_price(parts[1], to_int(parts[2])); self.send(chat, f"✅ {SERV[parts[1]]['title']}: {ptxt(SERV[parts[1]])}"); return True
+        if cmd == "/report":
+            self.report(chat, parts[1] if len(parts) > 1 else "day"); return True
+        if cmd == "/setai":
+            st = load_settings()
+            if len(parts) > 1 and parts[1] == "off": st.pop("AI", None); save_settings(st); self.send(chat, "دستیار به موتور داخلی برگشت."); return True
+            if len(parts) < 4: self.send(chat, "فرمت: /setai آدرس_API مدل کلید"); return True
+            st["AI"] = {"base": parts[1], "model": parts[2], "key": parts[3]}; save_settings(st)
+            r = AI.ai_answer("سلام، سوءپیشینه چقدر است؟", st["AI"], C.SERVICES, CATS, ptxt, C.SHOP_NAME)
+            self.send(chat, "✅ هوش مصنوعی وصل شد و جواب داد." if r else "⚠️ ذخیره شد ولی سرویس جواب نداد؛ آدرس/مدل/کلید را بررسی کنید. تا آن موقع موتور داخلی جواب می‌دهد.")
+            return True
         if cmd == "/price" and len(parts) > 2:
             self.set_quote(chat, parts[1], parts[2]); return True
         if uid in self.wait_quote and text:
@@ -407,7 +471,9 @@ class Shop:
         self.send(chat, f"پیام برای {n} نفر ارسال شد.")
 
     def admin_panel(self, chat, uid, page):
-        b = [[("📊 آمار", "adm:stats"), ("🕒 صف کارها", "adm:pending")], [("📣 پیام همگانی", "adm:bc")]]
+        b = [[("📊 آمار", "adm:stats"), ("🕒 صف کارها", "adm:pending")],
+             [("📈 گزارش فروش و اکسل", "adm:report"), ("✏️ ویرایش قیمت‌ها", "adm:prices")],
+             [("🤖 تنظیم دستیار هوشمند", "adm:ai"), ("📣 پیام همگانی", "adm:bc")]]
         if page == "home": return self.send(chat, f"🛠 پنل مدیریت {C.SHOP_NAME} ({self.P})", b)
         if page == "stats":
             day = time.time() - 86400; month = time.time() - 30 * 86400
@@ -434,6 +500,38 @@ class Shop:
             return
         if page == "bc":
             self.wait_broadcast.add(uid); return self.send(chat, "متن پیام همگانی را بفرستید:")
+        if page == "prices":
+            bb = [[("✏️ " + t, "pcat:" + k)] for k, t in CATS.items()] + [[("🔙 پنل مدیریت", "adm:home")]]
+            n = len(load_prices())
+            return self.send(chat, f"✏️ ویرایش قیمت‌ها\nدسته را انتخاب کنید، بعد روی خدمت بزنید و قیمت جدید را بفرستید.\n"
+                                   f"({n} قیمت دستی تغییر کرده) — یا مستقیم: /setprice شناسه مبلغ", bb)
+        if page == "report":
+            return self.send(chat, "📈 گزارش فروش (همه‌ی پیام‌رسان‌ها) — با فایل اکسل:",
+                             [[("📅 امروز", "rep:day"), ("🗓 این ماه", "rep:month")],
+                              [("🗓 ماه قبل", "rep:pmonth"), ("📆 امسال", "rep:year")], [("🔙 پنل مدیریت", "adm:home")]])
+        if page == "ai":
+            c = ai_cfg()
+            st = f"وصل است ✅ ({c.get('model')})" if c.get("key") else "موتور داخلی (بدون نیاز به اینترنت خارجی و کلید) ✅"
+            return self.send(chat, f"🤖 دستیار هوشمند: {st}\n\nدستیار از فهرست خدمات و قیمت‌های خودتان جواب می‌دهد: قیمت، مدارک لازم، زمان و دکمه‌ی ثبت سفارش.\n\n"
+                                   "برای جواب‌های هوشمندتر می‌توانید یک سرویس هوش مصنوعی سازگار با OpenAI وصل کنید:\n"
+                                   "/setai آدرس_API مدل کلید\nمثال: /setai https://api.example.ir/v1 gpt-4o-mini sk-xxxx\n"
+                                   "برای قطع: /setai off", b)
+
+    def price_cat(self, chat, cat):
+        bb = [[(f"✏️ {s['title']} — {ptxt(s)}", "pedit:" + s["id"])] for s in C.SERVICES if s.get("cat") == cat]
+        bb.append([("🔙 دسته‌ها", "adm:prices")])
+        self.send(chat, f"{CATS.get(cat, '')}\nروی خدمتی که می‌خواهید قیمتش را عوض کنید بزنید:", bb)
+
+    def report(self, chat, kind):
+        try: rep = REP.build(q, kind, SERV, CATS)
+        except ValueError: return
+        self.send(chat, REP.text(rep, fmt))
+        data, name = REP.excel(rep, SERV, C.SHOP_NAME)
+        f = getattr(self.api, "send_document", None)
+        ok = False
+        try: ok = bool(f and f(chat, data, name, f"📎 فایل اکسل گزارش {rep['title']}"))
+        except Exception as e: print(self.P, "doc", e)
+        if not ok: self.send(chat, "⚠️ ارسال فایل اکسل ممکن نشد؛ دوباره امتحان کنید.")
 
     def admin_action(self, chat, act, oid):
         o = self.get(oid)
@@ -458,6 +556,8 @@ class Shop:
             if credit: q("UPDATE users SET credit=credit-? WHERE platform=? AND user_id=?", (credit, self.P, o["user"]), commit=True)
             eta = SERV[o["service"]].get("eta")
             svc = SERV[o["service"]]
+            cname = next((v for k, v in o["data"].items() if isinstance(v, str) and "نام" in k), "")
+            if cname: self.set_col(oid, "customer", cname[:60])
             base = o.get("quote") or svc.get("price") or 0; disc = o.get("discount") or 0
             diff = (o["amount"] or 0) - max(base - disc, 0)
             png = self.invoice_png(o, svc, base, disc, -diff if diff < 0 else 0, diff if diff > 0 else 0, paid=True)
