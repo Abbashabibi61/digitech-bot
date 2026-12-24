@@ -62,6 +62,16 @@ def save_price(sid, price):
     else: d[sid] = price; SERV[sid]["price"] = price or None
     json.dump(d, open(PRICES_FILE, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
 load_prices()
+def mids(v):
+    """همه‌ی شناسه‌های پیام فایل‌های یک فیلد (یک یا چند عکس)."""
+    if isinstance(v, dict): return [v["msg"]] + list(v.get("more", []))
+    if isinstance(v, list): return list(v)
+    return []
+def show(v, word="فایل"):
+    n = len(mids(v))
+    return v if isinstance(v, str) else (f"({n} {word})" if n > 1 else f"({word})")
+def lines_of(o, word="فایل"):
+    return "\n".join(f"• {k}: {show(v, word)}" for k, v in o["data"].items() if not k.startswith("_"))
 def ai_cfg(): return load_settings().get("AI") or {}
 def to_int(t):
     d = re.sub(r"\D", "", (t or "").translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")))
@@ -113,7 +123,7 @@ class Shop:
         self.sessions, self.waiting_code, self.admin_send = {}, {}, {}
         self.wait_discount, self.wait_support, self.wait_broadcast = set(), set(), set()
         self.last_order, self.pending_fwd, self.wait_quote = {}, {}, {}
-        self.wait_ai, self.wait_price, self.wait_tool = set(), {}, {}
+        self.wait_ai, self.wait_price, self.wait_tool, self.wait_docs = set(), {}, {}, {}
 
     # ---------- داده ----------
     def get(self, oid):
@@ -147,6 +157,7 @@ class Shop:
             [[(f'{s["title"]} — {ptxt(s)}', "svc:" + s["id"])] for s in C.SERVICES]
         b.append([("📦 سفارش‌های من", "my"), ("🎁 معرفی به دوستان", "ref")])
         b.insert(0, [("🤖 دستیار هوشمند (سؤال بپرسید)", "ai")])
+        b.append([("📎 ارسال مدارک برای سفارش", "docs")])
         b.append([("💬 پشتیبانی", "support"), ("❓ سؤالات متداول", "faq")])
         hours = "" if in_work_hours() else f"\n🌙 الان خارج از ساعت کاری هستیم ({WORK[0]} تا {WORK[1]})؛ سفارش ثبت می‌شود و اول وقت انجام می‌شود."
         self.send(chat, f"به ربات {C.SHOP_NAME} خوش آمدید 🌹\nهمه‌ی کارهای کافی‌نتی شما، بدون مراجعه حضوری، از همین‌جا انجام می‌شود."
@@ -180,17 +191,17 @@ class Shop:
             name, kind = svc["fields"][s["step"]]
             prog = f"({s['step'] + 1} از {len(svc['fields'])}) "
             b = [[("⏭ رد شدن", "skip")]] if "اختیاری" in name else []
-            self.send(chat, f"{prog}لطفاً «{name}» را بفرستید{' (عکس یا فایل)' if kind == 'file' else ''}:", b + [[("❌ لغو", "cancel")]])
+            self.send(chat, f"{prog}لطفاً «{name}» را بفرستید{' (عکس یا فایل؛ اگر چند صفحه است یکی‌یکی بفرستید 📎)' if kind == 'file' else ''}:", b + [[("❌ لغو", "cancel")]])
             return
         self.sessions.pop(uid, None)
         if not svc.get("price") and not o.get("quote"):
             o["status"] = "awaiting_quote"; self.save(o)
             self.send(chat, f"✅ درخواست {o['id']} ثبت شد. کارشناس ما بررسی می‌کند و قیمت را همین‌جا برایتان می‌فرستد؛ بعد از آن پرداخت انجام می‌شود.")
-            lines = "\n".join(f"• {k}: {v if isinstance(v, str) else '(فایل)'}" for k, v in o["data"].items())
+            lines = lines_of(o)
             for a in self.admins:
                 self.send(a, f"💰 درخواست قیمت\nسفارش {o['id']} — {svc['title']}\n{lines}")
                 for v in o["data"].values():
-                    if isinstance(v, dict): self.track(o["id"], a, self.api.forward(a, o["user"], v["msg"]))
+                    for m in mids(v): self.track(o["id"], a, self.api.forward(a, o["user"], m))
                 self.send(a, f"قیمت سفارش {o['id']} را تعیین کنید (یا /price {o['id']} مبلغ‌به‌تومان)", [[("💰 تعیین قیمت", "quote:" + o["id"])]])
             return
         self.invoice(chat, uid, o)
@@ -208,7 +219,7 @@ class Shop:
         base, disc, credit, net = self.price_for(o, uid)
         tag = random.randint(1, 99) * 10 if net else 0   # مبلغ یکتا برای تشخیص سریع واریز
         o["amount"] = net + tag; o["status"] = "awaiting_payment"; self.save(o)
-        lines = "\n".join(f"• {k}: {v if isinstance(v, str) else '(فایل دریافت شد)'}" for k, v in o["data"].items())
+        lines = lines_of(o, "فایل دریافت شد")
         money = f"💰 هزینه‌ی خدمت: {fmt(base)} تومان"
         if disc: money += f"\n🎁 تخفیف: {fmt(disc)}- تومان"
         if credit: money += f"\n👥 اعتبار معرفی: {fmt(credit)}- تومان"
@@ -259,23 +270,24 @@ class Shop:
         if not o: return 0
         n = 0; dele = getattr(self.api, "delete", None)
         for v in o["data"].values():
-            if isinstance(v, dict) and dele and dele(o["user"], v["msg"]): n += 1
+            for m in mids(v):
+                if dele and dele(o["user"], m): n += 1
         for c, m in q("SELECT chat, mid FROM doc_msgs WHERE order_id=?", (oid,)):
             if dele and dele(c, m): n += 1
         q("DELETE FROM doc_msgs WHERE order_id=?", (oid,), commit=True)
         q("UPDATE orders SET data='{}' WHERE id=?", (oid,), commit=True)
-        had = any(isinstance(v, dict) for v in o["data"].values())
+        had = any(mids(v) for v in o["data"].values())
         if notify and had:
             self.send(o["user"], f"🔒 برای حفظ حریم خصوصی شما، عکس مدارک و اطلاعات شخصی سفارش {oid} از ربات و سیستم ما حذف شد.")
         return n
 
     def notify_review(self, o, receipt_msg):
         svc = SERV[o["service"]]
-        lines = "\n".join(f"• {k}: {v if isinstance(v, str) else '(فایل)'}" for k, v in o["data"].items())
+        lines = lines_of(o)
         for a in self.admins:
             self.send(a, f"🔔 رسید جدید\nسفارش {o['id']} — {svc['title']}\n💰 مبلغ مورد انتظار: {fmt(o['amount'] or 0)} تومان\n{lines}")
             for v in o["data"].values():
-                if isinstance(v, dict): self.track(o["id"], a, self.api.forward(a, o["user"], v["msg"]))
+                for m in mids(v): self.track(o["id"], a, self.api.forward(a, o["user"], m))
             if receipt_msg: self.api.forward(a, o["user"], receipt_msg)
             self.send(a, f"رسید سفارش {o['id']} را با مبلغ {fmt(o['amount'] or 0)} تومان مقایسه کنید.\n(/ok {o['id']}  یا  /no {o['id']})",
                       [[("✅ تأیید پرداخت", "ok:" + o["id"]), ("⛔ رد", "no:" + o["id"])]])
@@ -315,6 +327,14 @@ class Shop:
             if has_file:
                 for a in self.admins: self.api.forward(a, chat, mid)
             return self.send(chat, "پیام شما به پشتیبانی رسید ✅ پاسخ همین‌جا برایتان می‌آید.")
+        if uid in self.wait_docs and has_file and uid not in self.sessions:
+            oid = self.wait_docs[uid]; o = self.get(oid)
+            if o:
+                o["data"].setdefault("_extra", []).append(mid); self.save(o)
+                for a in self.admins:
+                    self.send(a, f"📎 مدرک جدید از مشتری برای سفارش {oid} — {SERV[o['service']]['title']}" + (f"\nتوضیح: {text}" if text else ""))
+                    self.track(oid, a, self.api.forward(a, chat, mid))
+            return self.send(chat, f"📥 دریافت شد ({len(o['data']['_extra']) if o else 0}). مدرک بعدی را بفرستید یا «✅ تمام» را بزنید.", [[("✅ تمام", "docsend")]])
         if uid in self.wait_tool and has_file and uid not in self.sessions:
             tool = self.wait_tool.pop(uid)
             self.send(chat, "⏳ در حال آماده‌سازی…")
@@ -332,9 +352,19 @@ class Shop:
             return self.apply_discount(chat, uid, text)
         if uid in self.sessions:
             s = self.sessions[uid]; o = self.get(s["order"]); name, kind = SERV[o["service"]]["fields"][s["step"]]
-            if kind == "file" and not has_file: return self.send(chat, "لطفاً عکس یا فایل بفرستید.")
+            if kind == "file" and not has_file:
+                if isinstance(o["data"].get(name), dict): return self.send(chat, "برای ادامه دکمه‌ی «✅ ادامه» را بزنید، یا عکس دیگری بفرستید.", [[("✅ ادامه", "next")]])
+                return self.send(chat, "لطفاً عکس یا فایل بفرستید (📎 از دکمه‌ی سنجاق پایین صفحه).")
             if kind == "text" and not text: return self.send(chat, "لطفاً به صورت متن بفرستید.")
-            o["data"][name] = {"msg": mid} if kind == "file" else text
+            if kind == "file":
+                cur = o["data"].get(name)
+                if isinstance(cur, dict): cur.setdefault("more", []).append(mid)
+                else: o["data"][name] = {"msg": mid, "more": []}
+                self.save(o)
+                n = len(mids(o["data"][name]))
+                return self.send(chat, f"✅ {n} عکس/فایل برای «{name}» دریافت شد.\nاگر صفحه یا مدرک دیگری دارید همین حالا بفرستید؛ وگرنه «ادامه» را بزنید.",
+                                 [[("✅ ادامه", "next")], [("❌ لغو", "cancel")]])
+            o["data"][name] = text
             self.save(o); s["step"] += 1; return self.ask(chat, uid)
         oid = self.pending(uid)
         if oid and has_file:
@@ -368,7 +398,7 @@ class Shop:
     # ---------- رویداد دکمه ----------
     def on_btn(self, chat, uid, d):
         uid = str(uid); self.register(uid, chat)
-        if d == "home": self.wait_ai.discard(uid); self.wait_tool.pop(uid, None); return self.menu(chat)
+        if d == "home": self.wait_ai.discard(uid); self.wait_tool.pop(uid, None); self.wait_docs.pop(uid, None); return self.menu(chat)
         if d.startswith("tool:") and d[5:] in PT.TOOLS:
             self.wait_tool[uid] = d[5:]
             return self.send(chat, f"{PT.TOOLS[d[5:]]}\nعکس را بفرستید (بهتر است به صورت «فایل» بفرستید تا کیفیت کم نشود). رایگان و فوری ⚡",
@@ -391,6 +421,22 @@ class Shop:
             o = self.get(oid) if oid else None
             if o and o["user"] == uid and o["status"] in ("filling", "awaiting_payment"): o["status"] = "cancelled"; self.save(o)
             self.send(chat, "سفارش لغو شد."); return self.menu(chat)
+        if d == "next" and uid in self.sessions:
+            self.sessions[uid]["step"] += 1; return self.ask(chat, uid)
+        if d == "docs":
+            rows = q("SELECT id, service FROM orders WHERE platform=? AND user_id=? AND status IN ('awaiting_payment','awaiting_review','approved','awaiting_quote') ORDER BY created DESC LIMIT 6", (self.P, uid))
+            if not rows: return self.send(chat, "سفارش فعالی ندارید. اول از منو خدمت را انتخاب کنید؛ در مراحل سفارش، مدارک خواسته می‌شود.", [[("🔙 منوی اصلی", "home")]])
+            return self.send(chat, "📎 مدارک را برای کدام سفارش می‌فرستید؟",
+                             [[(f"{r[0]} — {SERV.get(r[1], {}).get('title', r[1])}", "docs:" + r[0])] for r in rows] + [[("🔙 منوی اصلی", "home")]])
+        if d.startswith("docs:"):
+            o = self.get(d[5:])
+            if not o or o["user"] != uid: return
+            self.wait_docs[uid] = o["id"]
+            return self.send(chat, f"📎 عکس یا فایل مدارک سفارش {o['id']} را بفرستید (می‌توانید چند تا پشت سر هم بفرستید). در پایان «✅ تمام» را بزنید.",
+                             [[("✅ تمام", "docsend")]])
+        if d == "docsend":
+            oid = self.wait_docs.pop(uid, None)
+            return self.send(chat, f"✅ مدارک سفارش {oid} به کارشناس رسید." if oid else "باشه.", [[("🔙 منوی اصلی", "home")]])
         if d == "skip" and uid in self.sessions:
             s = self.sessions[uid]; o = self.get(s["order"]); name = SERV[o["service"]]["fields"][s["step"]][0]
             o["data"][name] = "—"; self.save(o); s["step"] += 1; return self.ask(chat, uid)
