@@ -21,7 +21,7 @@ CARD_OWNER = "نام صاحب کارت"
 SUPPORT_TEXT = "پشتیبانی: 0900-000-0000"
 
 # لینک ربات‌ها (برای لینک اختصاصی معرفی دوستان). مثل "https://t.me/DigiTechBot" و "https://ble.ir/DigiTechBot"
-BOT_LINKS = {"telegram": "", "bale": ""}
+BOT_LINKS = {"telegram": "https://t.me/DigiTechCafeBot", "bale": ""}
 
 # ساعت کاری (۲۴ ساعته). خارج از این ساعت سفارش ثبت می‌شود و به مشتری اطلاع داده می‌شود اول وقت انجام می‌شود.
 WORK_HOURS = (8, 22)
