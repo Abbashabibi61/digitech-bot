@@ -242,3 +242,84 @@ SERVICES = [
     S("software_work", "other", "کار با نرم‌افزارهای تخصصی (هر ساعت)", None, [N, T, DESC], AGREE, ["فتوشاپ", "اکسل", "ورد"]),
     S("other", "other", "سایر خدمات (قیمت پس از بررسی)", None, [N, T, DESC, ("فایل یا عکس (اختیاری)", "file")], AGREE, ["سایر"]),
 ]
+
+# ===== قیمت‌های استان آذربایجان غربی =====
+# نرخ‌نامه کافی‌نت ۱۴۰۵ مهاباد (به‌روزرسانی 1405/08/18) — نزدیک‌ترین نرخ‌نامه رسمی منتشرشده در استان به تکاب.
+# برای خدماتی که در نرخ‌نامه استان نیست، نرخ تهران باقی می‌ماند. اگر نرخ‌نامه اتحادیه تکاب رسید، همین‌جا جایگزین شود.
+PRICE_REGION = "آذربایجان غربی (نرخ‌نامه ۱۴۰۵ مهاباد)"
+OVERRIDE = {
+    "sana": 250000, "sana_pass": 105000, "eblagh": 85000, "nobat_ghazaee": 250000, "soe_pishine": 250000,
+    "tamin_profile": 130000, "tamin_savabegh": 150000, "fish_hoghoogh": 100000, "kasr_hoghoogh": 300000,
+    "kasr_keshvari": 300000, "bikari": 400000, "varzeshi": 200000,
+    "azad_amoozeshyar": 1000000, "payamnoor": 2500000, "gheir_hozoori": 1500000, "tahsili": 300000,
+    "posti_tahsili": 170000, "ketab_darsi": 150000, "nemone_dolati": 300000, "nezam_mohandesi": 470000,
+    "tax_eblagh": 100000, "arzesh_afzode": 450000, "tax_ers": 500000, "tax_100": 400000, "tax_zero": 300000,
+    "tax_hoghooghi_zero": 700000, "tax_95": 650000, "estejari": 650000, "tax_group2": 900000,
+    "code_eghtesadi": 450000, "code_eghtesadi_edit": 210000, "moodian": 950000, "tax_pay": 150000,
+    "khodro": 250000, "khodro_entekhab": 150000, "khodro_enteghal": 200000, "khalafi": 150000,
+    "nobat_pelak": 1000000, "kart_sookht": 350000,
+    "maskan": 750000, "vadie_maskan": 700000, "amlak": 200000, "khodnevis": 2000000, "sanad_melki": 450000,
+    "vam_ezdevaj": 2500000, "vam_farzand": 2000000, "vam_bazneshaste": 170000, "yarane_eteraz": 170000,
+    "sajam": 350000, "sakha": 370000, "check_sayadi_sabt": 150000, "check_sayadi_taeed": 150000,
+    "hesab_online": 350000, "merat": 350000, "shams": 2500000, "safte": 300000, "zemanat_safte": 300000,
+    "mojavez_sabt": 350000, "asnaf_haghighi": 1000000, "asnaf_hoghooghi": 1700000, "mojavez_pay": 150000,
+    "hamah": 580000, "police_man": 330000, "spamak": 850000,
+    "email": 200000, "email_send": 150000, "estelam_khabari": 100000, "ghabz": 100000,
+    "scan": 30000, "print_bw": 45000, "print_bw2": 55000, "print_a5": 30000, "print_color": 50000,
+    "print_photo": 100000, "print_photo_a5": 70000, "type": 300000, "type_title": 75000, "powerpoint": 85000,
+    "cd_write": 100000, "tehran_khodro": 110000,
+}
+NOTE_OVERRIDE = {
+    "nobat_ghazaee": "در صورت ناموفق بودن، بابت ورود به سامانه ۷۰ هزار تومان دریافت می‌شود.",
+    "tax_100": "هر شریک ۲۰۰ هزار تومان؛ بدون احتساب پرینت.",
+    "maskan": "هر فرد زیرمجموعه ۴۵ هزار تومان؛ بدون بارگذاری مدارک.",
+    "amlak": "هر ملک اضافه ۱۰۰ هزار تومان.",
+    "khodnevis": "احراز طرفین الزامی؛ ثبت سکونت در سامانه املاک جدا؛ هر شریک اضافه ۲۰۰ هزار تومان.",
+    "asnaf_haghighi": "هر شریک و مباشر ۳۵۰ هزار تومان.",
+    "estejari": "هر مستأجر اضافه ۱۰۰ هزار تومان؛ بدون احتساب پرینت.",
+    "tax_ers": "هر ماترک اضافه ۱۰۰ هزار تومان.",
+    "print_bw": "پرینت از تلگرام، شاد، واتساپ، ایتا و …؛ دورو ۵۵ هزار تومان.",
+    "khodro_entekhab": "بازیابی رمز ۴۰ هزار تومان.",
+    "yarane_eteraz": "جداسازی و اضافه کردن عضو ۳۰۰ هزار تومان.",
+    "tehran_khodro": None,
+}
+for s in SERVICES:
+    if s["id"] in OVERRIDE: s["price"] = OVERRIDE[s["id"]]
+    if s["id"] in NOTE_OVERRIDE:
+        if NOTE_OVERRIDE[s["id"]]: s["note"] = NOTE_OVERRIDE[s["id"]]
+        else: s.pop("note", None)
+    if s["id"] == "tehran_khodro": s["title"] = "پرداخت طرح ترافیک"
+
+SERVICES += [
+    S("fish_bime", "insurance", "دریافت فیش بیمه (هر فیش)", 85000, ID, None, ["فیش بیمه"]),
+    S("nobat_pezeshk", "insurance", "نوبت‌دهی پزشکان تأمین اجتماعی و درمانگاه‌ها", 165000, ID + [("نام پزشک/درمانگاه و تاریخ دلخواه", "text")], GOV, ["نوبت دکتر", "پزشک"]),
+    S("azmoon_estekhdami", "education", "ثبت‌نام آزمون‌های استخدامی", 350000, IDC + [("عکس پرسنلی و مدرک تحصیلی", "file")], GOV, ["استخدام", "آزمون"]),
+    S("fanni_herfei", "education", "ثبت‌نام آزمون ادواری فنی و حرفه‌ای", 350000, IDC, GOV, ["فنی و حرفه ای"]),
+    S("konkur", "education", "ثبت‌نام کنکور", 350000, IDC + [("عکس پرسنلی", "file")], GOV, ["کنکور", "سنجش"]),
+    S("sanjesh_bado", "education", "ثبت‌نام سنجش بدو ورود به دبستان", 350000, ID + [("اطلاعات کودک", "text")], GOV, ["سنجش", "کلاس اول"]),
+    S("pish_sabtnam", "education", "پیش‌ثبت‌نام مقاطع تحصیلی ورودی", 300000, ID + [("اطلاعات دانش‌آموز", "text")], None, ["پیش ثبت نام", "مدرسه"]),
+    S("servis_madares", "education", "ثبت‌نام سرویس مدارس", 300000, ID + [("اطلاعات دانش‌آموز و نشانی", "text")], "فرزند اضافه ۱۰۰ هزار تومان.", ["سرویس مدرسه"]),
+    S("gharbalgari", "education", "غربالگری دانش‌آموزان در سامانه آموزش و پرورش", 300000, ID + [("اطلاعات دانش‌آموز", "text")], None, ["غربالگری"]),
+    S("kart_jalase", "education", "دریافت کارت ورود به جلسه (با یک برگ پرینت)", 100000, ID, None, ["کارت ورود به جلسه"]),
+    S("hokm_hoghooghi", "retire", "دریافت حکم حقوقی (با یک برگ پرینت)", 100000, ID, None, ["حکم"]),
+    S("vakalati_hesab", "car", "وکالتی کردن حساب (خودرو)", 150000, ID + [("بانک و شماره حساب", "text")], None, ["وکالتی"]),
+    S("farsoode", "car", "ثبت‌نام خودروهای فرسوده (سایت نوسازی)", 330000, IDC + [("کارت خودرو", "file")], GOV, ["فرسوده"]),
+    S("lastik", "car", "ثبت‌نام لاستیک دولتی", 1000000, IDC + [("کارت خودرو", "file")], GOV, ["لاستیک"]),
+    S("avarez_azadrah", "car", "پرداخت عوارض آزادراه", 110000, ID + [("شماره پلاک", "text")], GOV, ["آزادراه", "عوارض"]),
+    S("parvane_ranande", "car", "ثبت‌نام پروانه اشتغال رانندگان", 500000, IDC + [("گواهینامه و عکس", "file")], GOV, ["پروانه اشتغال", "راننده"]),
+    S("parvane_navgan", "car", "ثبت‌نام پروانه فعالیت ناوگان", 700000, IDC + [DOC], GOV, ["ناوگان"]),
+    S("kart_hooshmand_ranande", "car", "استعلام کارت هوشمند / کارت سلامت رانندگان", 150000, ID, None, ["کارت هوشمند راننده"]),
+    S("shahrdari", "pishkhan", "ثبت‌نام امور شهرداری", 370000, IDC + [DESC], GOV, ["شهرداری"]),
+    S("avarez_shahrdari", "pishkhan", "پرداخت عوارض سالیانه شهرداری", 200000, ID + [DESC], GOV, ["عوارض", "شهرداری"]),
+    S("masir", "judicial", "ثبت‌نام سامانه مسیر (طلاق توافقی)", 500000, IDC + [("اطلاعات زوجین", "text")], GOV, ["طلاق", "مسیر"]),
+    S("hoda", "pishkhan", "ثبت‌نام سامانه هدی", 350000, IDC, GOV, ["هدی"]),
+    S("tashak", "business", "ثبت‌نام سامانه تشک", 300000, IDC, None, ["تشک"]),
+    S("eshteghal_vam", "housing", "ثبت‌نام تسهیلات اشتغال‌زایی", 850000, IDC + [DESC], GOV, ["اشتغال", "وام کارآفرینی"]),
+    S("hajj", "special", "ثبت‌نام حج عمره و تمتع", None, IDC + [DESC], AGREE, ["حج", "عمره", "کربلا"]),
+    S("ard_sepah", "business", "خرید آرد از سامانه بانک سپه", 120000, IDC, GOV, ["آرد", "نانوایی"]),
+    S("aslahe", "special", "سامانه صدور مجوز اسلحه", 950000, IDC + [DOC], GOV, ["اسلحه", "شکار"]),
+    S("ehraz_neshani_mojavez", "business", "درخواست احراز نشانی برای مجوزها", 330000, ID + [("کد پستی محل", "text")], GOV, ["احراز نشانی"]),
+    S("rotbe_etebari", "bank", "رتبه‌بندی اعتباری بانک‌ها", 170000, IDC, GOV, ["رتبه اعتباری", "اعتبارسنجی"]),
+    S("enteghal_check", "bank", "انتقال چک صیادی", 150000, ID + [("شناسه صیادی و گیرنده", "text")], None, ["چک", "انتقال"]),
+    S("fotokopi_a4", "print", "فتوکپی A4", 20000, [("تعداد و نحوه تحویل", "text")], "پشت‌ورو ۲۵ هزار؛ A3 سی هزار؛ A5 پانزده هزار تومان.", ["کپی", "فتوکپی"]),
+]
