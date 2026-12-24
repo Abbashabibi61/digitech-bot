@@ -11,6 +11,10 @@ import json, sqlite3, time, random, threading, re
 from datetime import datetime
 import config as C
 from platforms import BotAPI, Rubika
+try:
+    import invoice as INV
+except Exception:
+    INV = None
 
 SETTINGS = "settings.json"
 ADMIN_CODE = str(random.randint(100000, 999999))
@@ -190,11 +194,32 @@ class Shop:
         if o["amount"] == 0:
             self.send(chat, f"🧾 فاکتور سفارش {o['id']}\nخدمت: {svc['title']}\n{lines}\n\n{money}\n✅ مبلغ قابل پرداخت: صفر — سفارش برای بررسی ارسال شد.")
             o["status"] = "awaiting_review"; self.save(o); return self.notify_review(o, None)
+        png = self.invoice_png(o, svc, base, disc, credit, tag, paid=False)
+        cap = (f"🧾 فاکتور سفارش {o['id']} — {svc['title']}\n✅ مبلغ قابل پرداخت: {fmt(o['amount'])} تومان\n"
+               f"💳 {C.CARD_NUMBER}\n👤 {C.CARD_OWNER}\nبعد از واریز، عکس رسید را همین‌جا بفرستید.")
+        if png and self.send_photo(chat, png, cap, b): return
         self.send(chat, f"🧾 فاکتور سفارش {o['id']}\nخدمت: {svc['title']}\n{lines}\n\n{money}\n"
                         f"✅ مبلغ قابل پرداخت: {fmt(o['amount'])} تومان{eta}{note}\n\n"
                         f"لطفاً دقیقاً همین مبلغ را به کارت زیر واریز کنید (رقم‌های آخر برای شناسایی سریع پرداخت شماست):\n"
                         f"💳 {C.CARD_NUMBER}\n👤 به نام: {C.CARD_OWNER}\n\n"
                         "سپس عکس رسید را همین‌جا بفرستید. سفارش فقط پس از تأیید پرداخت ثبت نهایی می‌شود.", b)
+
+    def send_photo(self, chat, png, caption, buttons=None):
+        f = getattr(self.api, "send_photo", None)
+        try: return bool(f and f(chat, png, caption, buttons))
+        except Exception as e: print(self.P, "photo", e); return False
+
+    def invoice_png(self, o, svc, base, disc, credit, tag, paid=False):
+        if not INV or not getattr(INV, "OK", False): return None
+        try:
+            fields = [(k, v) for k, v in o["data"].items() if isinstance(v, str) and v != "—" and not k.startswith("_")][:5]
+            rows = [("هزینه‌ی خدمت", base, "+")]
+            if disc: rows.append(("تخفیف", disc, "-"))
+            if credit: rows.append(("اعتبار معرفی دوستان", credit, "-"))
+            if tag: rows.append(("کد شناسایی پرداخت", tag, "+"))
+            return INV.render(C.SHOP_NAME, o["id"], svc["title"], fields, rows, o["amount"] or 0, C.CARD_NUMBER, C.CARD_OWNER,
+                              paid, svc.get("note"), C.SUPPORT_TEXT)
+        except Exception as e: print(self.P, "invoice img", e); return None
 
     def pending(self, uid):
         r = q("SELECT id FROM orders WHERE platform=? AND user_id=? AND status='awaiting_payment' ORDER BY created DESC LIMIT 1",
@@ -431,6 +456,11 @@ class Shop:
             _, _, credit, _ = self.price_for(o, o["user"])
             if credit: q("UPDATE users SET credit=credit-? WHERE platform=? AND user_id=?", (credit, self.P, o["user"]), commit=True)
             eta = SERV[o["service"]].get("eta")
+            svc = SERV[o["service"]]
+            base = o.get("quote") or svc.get("price") or 0; disc = o.get("discount") or 0
+            diff = (o["amount"] or 0) - max(base - disc, 0)
+            png = self.invoice_png(o, svc, base, disc, -diff if diff < 0 else 0, diff if diff > 0 else 0, paid=True)
+            if png: self.send_photo(o["user"], png, f"🧾 رسید پرداخت سفارش {oid} — {C.SHOP_NAME}")
             self.send(o["user"], f"🎉 پرداخت سفارش {oid} تأیید شد و سفارش شما ثبت نهایی شد. کار شما در حال انجام است."
                                  + (f"\n⏱ زمان تقریبی: {eta}" if eta else "") + f"\n{C.SUPPORT_TEXT}")
             self.send(chat, f"سفارش {oid} تأیید شد.", [[("🔑 درخواست کد از مشتری", "code:" + oid)], [("📤 ارسال نتیجه به مشتری", "send:" + oid)],
