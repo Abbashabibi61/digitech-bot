@@ -5,7 +5,7 @@ import os, time, json, requests
 
 class BotAPI:  # تلگرام و بله (API یکسان)
     def __init__(self, name, base):
-        self.name, self.base, self.offset = name, base, 0
+        self.name, self.base, self.offset, self.files = name, base, 0, {}
     def call(self, method, **p):
         try: return requests.post(self.base + method, json=p, timeout=60).json()
         except Exception as e: print(self.name, method, e); return {}
@@ -28,6 +28,13 @@ class BotAPI:  # تلگرام و بله (API یکسان)
                               files={"document": (filename, data)}, timeout=120).json()
             return bool(r.get("ok"))
         except Exception as e: print(self.name, "sendDocument", e); return False
+    def download(self, chat, msg_id):
+        fid = self.files.get((str(chat), msg_id))
+        if not fid: return None
+        path = (self.call("getFile", file_id=fid).get("result") or {}).get("file_path")
+        if not path: return None
+        try: return requests.get(self.base.replace("/bot", "/file/bot", 1) + path, timeout=120).content
+        except Exception as e: print(self.name, "download", e); return None
     def forward(self, to, from_chat, msg_id):
         r = self.call("copyMessage", chat_id=to, from_chat_id=from_chat, message_id=msg_id)
         if not r.get("ok"): self.call("forwardMessage", chat_id=to, from_chat_id=from_chat, message_id=msg_id)
@@ -38,6 +45,8 @@ class BotAPI:  # تلگرام و بله (API یکسان)
             self.offset = u["update_id"] + 1
             if "message" in u:
                 m = u["message"]
+                f = (m.get("photo") or [None])[-1] or m.get("document")
+                if f: self.files[(str(m["chat"]["id"]), m["message_id"])] = f.get("file_id")
                 yield ("msg", m["chat"]["id"], m["from"]["id"], m.get("text", "") or m.get("caption", ""),
                        any(k in m for k in ("photo", "document")), m["message_id"])
             elif "callback_query" in u:
@@ -48,7 +57,7 @@ class Rubika:
     """روبیکا: دکمه‌های شیشه‌ای فقط با وب‌هوک کار می‌کنند، پس از کیبورد پایین چت (chat_keypad) استفاده می‌شود."""
     def __init__(self, token):
         self.name, self.base = "rubika", f"https://botapi.rubika.ir/v3/{token}/"
-        self.offset, self.started, self.keys = None, time.time() - 5, {}
+        self.offset, self.started, self.keys, self.files = None, time.time() - 5, {}, {}
         self.kfile = os.path.join(os.path.dirname(os.path.abspath(__file__)), "rubika_keys.json")
         try: self.allkeys = json.load(open(self.kfile, encoding="utf-8"))
         except Exception: self.allkeys = {}
@@ -95,6 +104,12 @@ class Rubika:
             fid = (r.get("data") or {}).get("file_id")
             return bool(fid and self.call("sendFile", chat_id=chat, file_id=fid, text=caption).get("message_id"))
         except Exception as e: print("rubika sendDocument", e); return False
+    def download(self, chat, msg_id):
+        fid = self.files.get((str(chat), msg_id))
+        url = self.call("getFile", file_id=fid).get("download_url") if fid else None
+        if not url: return None
+        try: return requests.get(url, timeout=120).content
+        except Exception as e: print("rubika download", e); return None
     def forward(self, to, from_chat, msg_id):
         self.call("forwardMessage", from_chat_id=from_chat, message_id=msg_id, to_chat_id=to)
     def poll(self):
@@ -109,6 +124,7 @@ class Rubika:
             if m.get("sender_type") == "Bot": continue
             if int(m.get("time", 0) or 0) and int(m["time"]) < self.started: continue
             got = True; chat = u["chat_id"]; text = m.get("text", "") or ""
+            if m.get("file"): self.files[(str(chat), m["message_id"])] = m["file"].get("file_id")
             bid = (m.get("aux_data") or {}).get("button_id")
             data = self.keys.get(chat, {}).get(text) or self.allkeys.get(text)
             if data or bid:
