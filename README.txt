@@ -36,3 +36,7 @@
   در Termux:  pkg install -y python-pillow && pip install arabic-reshaper "python-bidi==0.4.2"
   اگر نصب نباشد، ربات همان فاکتور متنی را می‌فرستد.
   فایل‌های logo.png و فونت وزیرمتن (Vazirmatn) کنار ربات هستند؛ برای تغییر لوگو، logo.png را عوض کنید.
+
+اجرای همیشگی (پیشنهادی): یک‌بار در Termux بزنید:
+  curl -sL -o ~/start.sh https://raw.githubusercontent.com/Abbashabibi61/digitech-bot/main/start.sh && bash ~/start.sh
+از این به بعد فقط:  bash ~/start.sh   — هر بار آخرین نسخه را می‌گیرد و اگر ربات بسته شد خودش دوباره روشنش می‌کند.
