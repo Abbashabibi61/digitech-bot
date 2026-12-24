@@ -82,6 +82,7 @@ db = sqlite3.connect("orders.db", check_same_thread=False)
 db.executescript("""
 CREATE TABLE IF NOT EXISTS orders(id TEXT PRIMARY KEY, platform TEXT, user_id TEXT, service TEXT, data TEXT,
   status TEXT, created REAL);
+CREATE TABLE IF NOT EXISTS doc_msgs(order_id TEXT, chat TEXT, mid TEXT);
 CREATE TABLE IF NOT EXISTS users(platform TEXT, user_id TEXT, chat_id TEXT, joined REAL, ref_by TEXT,
   credit INTEGER DEFAULT 0, ref_paid INTEGER DEFAULT 0, PRIMARY KEY(platform, user_id));
 """)
@@ -189,7 +190,7 @@ class Shop:
             for a in self.admins:
                 self.send(a, f"💰 درخواست قیمت\nسفارش {o['id']} — {svc['title']}\n{lines}")
                 for v in o["data"].values():
-                    if isinstance(v, dict): self.api.forward(a, o["user"], v["msg"])
+                    if isinstance(v, dict): self.track(o["id"], a, self.api.forward(a, o["user"], v["msg"]))
                 self.send(a, f"قیمت سفارش {o['id']} را تعیین کنید (یا /price {o['id']} مبلغ‌به‌تومان)", [[("💰 تعیین قیمت", "quote:" + o["id"])]])
             return
         self.invoice(chat, uid, o)
@@ -249,13 +250,32 @@ class Shop:
               (self.P, str(uid)), one=True)
         return r[0] if r else None
 
+    def track(self, oid, chat, mid):
+        if mid: q("INSERT INTO doc_msgs VALUES(?,?,?)", (oid, str(chat), str(mid)), commit=True)
+
+    def wipe_docs(self, oid, notify=True):
+        """حذف عکس مدارک مشتری از چت مشتری و چت مدیر + پاک کردن اطلاعات شخصی سفارش."""
+        o = self.get(oid)
+        if not o: return 0
+        n = 0; dele = getattr(self.api, "delete", None)
+        for v in o["data"].values():
+            if isinstance(v, dict) and dele and dele(o["user"], v["msg"]): n += 1
+        for c, m in q("SELECT chat, mid FROM doc_msgs WHERE order_id=?", (oid,)):
+            if dele and dele(c, m): n += 1
+        q("DELETE FROM doc_msgs WHERE order_id=?", (oid,), commit=True)
+        q("UPDATE orders SET data='{}' WHERE id=?", (oid,), commit=True)
+        had = any(isinstance(v, dict) for v in o["data"].values())
+        if notify and had:
+            self.send(o["user"], f"🔒 برای حفظ حریم خصوصی شما، عکس مدارک و اطلاعات شخصی سفارش {oid} از ربات و سیستم ما حذف شد.")
+        return n
+
     def notify_review(self, o, receipt_msg):
         svc = SERV[o["service"]]
         lines = "\n".join(f"• {k}: {v if isinstance(v, str) else '(فایل)'}" for k, v in o["data"].items())
         for a in self.admins:
             self.send(a, f"🔔 رسید جدید\nسفارش {o['id']} — {svc['title']}\n💰 مبلغ مورد انتظار: {fmt(o['amount'] or 0)} تومان\n{lines}")
             for v in o["data"].values():
-                if isinstance(v, dict): self.api.forward(a, o["user"], v["msg"])
+                if isinstance(v, dict): self.track(o["id"], a, self.api.forward(a, o["user"], v["msg"]))
             if receipt_msg: self.api.forward(a, o["user"], receipt_msg)
             self.send(a, f"رسید سفارش {o['id']} را با مبلغ {fmt(o['amount'] or 0)} تومان مقایسه کنید.\n(/ok {o['id']}  یا  /no {o['id']})",
                       [[("✅ تأیید پرداخت", "ok:" + o["id"]), ("⛔ رد", "no:" + o["id"])]])
@@ -422,7 +442,7 @@ class Shop:
         if cmd in ("/panel", "/admin"): self.admin_panel(chat, uid, "home"); return True
         if cmd == "/stats": self.admin_panel(chat, uid, "stats"); return True
         if cmd == "/pending": self.admin_panel(chat, uid, "pending"); return True
-        if cmd in ("/ok", "/no", "/done", "/code") and len(parts) > 1:
+        if cmd in ("/ok", "/no", "/done", "/code", "/wipe") and len(parts) > 1:
             self.admin_action(chat, cmd[1:], parts[1]); return True
         if cmd == "/send" and len(parts) > 1:
             self.admin_send[uid] = parts[1]; self.send(chat, "فایل یا متن نتیجه را بفرستید."); return True
@@ -565,6 +585,8 @@ class Shop:
             self.api.forward(o["user"], p[0], p[1])
             self.send(o["user"], f"📎 نتیجه سفارش {oid} از طرف {C.SHOP_NAME} برای شما ارسال شد.")
             return self.send(chat, f"✅ برای مشتری سفارش {oid} ارسال شد.")
+        if act == "wipe":
+            n = self.wipe_docs(oid); return self.send(chat, f"🔒 مدارک و اطلاعات شخصی سفارش {oid} حذف شد ({n} پیام).")
         if act == "ok" and o["status"] == "awaiting_review":
             o["status"] = "approved"; self.save(o)
             u = self.user(o["user"]) or {"credit": 0}
@@ -596,7 +618,10 @@ class Shop:
                       [[("⭐⭐⭐⭐⭐", f"rate:{oid}:5")], [("⭐⭐⭐⭐", f"rate:{oid}:4"), ("⭐⭐⭐", f"rate:{oid}:3")],
                        [("⭐⭐", f"rate:{oid}:2"), ("⭐", f"rate:{oid}:1")]])
             self.reward_referrer(o["user"])
-            self.send(chat, f"سفارش {oid} بسته شد.", [[("📤 ارسال نتیجه به مشتری", "send:" + oid)]])
+            msg = f"سفارش {oid} بسته شد."
+            if getattr(C, "DELETE_DOCS_ON_DONE", True):
+                n = self.wipe_docs(oid); msg += f"\n🔒 مدارک مشتری حذف شد ({n} پیام)."
+            self.send(chat, msg, [[("📤 ارسال نتیجه به مشتری", "send:" + oid)]])
         else:
             self.send(chat, "این عملیات برای وضعیت فعلی سفارش ممکن نیست.")
 
@@ -623,8 +648,9 @@ class Shop:
                                    (self.P, now - EXPIRE_H * 3600)):
                     self.set_col(oid, "status", "cancelled")
                 # حریم خصوصی: پاک کردن اطلاعات و مدارک سفارش‌های تمام‌شده
-                q("UPDATE orders SET data='{}' WHERE platform=? AND status IN ('done','cancelled') AND data!='{}' AND created<?",
-                  (self.P, now - PRIVACY_D * 86400), commit=True)
+                for (oid,) in q("SELECT id FROM orders WHERE platform=? AND status IN ('done','cancelled') AND data!='{}' AND created<?",
+                                (self.P, now - PRIVACY_D * 86400)):
+                    self.wipe_docs(oid, notify=False)
             except Exception as e: print(self.P, "housekeeping:", e)
             time.sleep(60)
 
