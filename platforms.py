@@ -22,6 +22,12 @@ class BotAPI:  # تلگرام و بله (API یکسان)
             r = requests.post(self.base + "sendPhoto", data=data, files={"photo": ("invoice.png", png, "image/png")}, timeout=60).json()
             return bool(r.get("ok"))
         except Exception as e: print(self.name, "sendPhoto", e); return False
+    def send_document(self, chat, data, filename, caption=""):
+        try:
+            r = requests.post(self.base + "sendDocument", data={"chat_id": chat, "caption": caption[:1000]},
+                              files={"document": (filename, data)}, timeout=120).json()
+            return bool(r.get("ok"))
+        except Exception as e: print(self.name, "sendDocument", e); return False
     def forward(self, to, from_chat, msg_id):
         r = self.call("copyMessage", chat_id=to, from_chat_id=from_chat, message_id=msg_id)
         if not r.get("ok"): self.call("forwardMessage", chat_id=to, from_chat_id=from_chat, message_id=msg_id)
@@ -81,6 +87,14 @@ class Rubika:
                 p["chat_keypad_type"] = "New"
             return bool(self.call("sendFile", **p).get("message_id"))
         except Exception as e: print("rubika sendFile", e); return False
+    def send_document(self, chat, data, filename, caption=""):
+        try:
+            up = self.call("requestSendFile", type="File").get("upload_url")
+            if not up: return False
+            r = requests.post(up, files={"file": (filename, data)}, timeout=120).json()
+            fid = (r.get("data") or {}).get("file_id")
+            return bool(fid and self.call("sendFile", chat_id=chat, file_id=fid, text=caption).get("message_id"))
+        except Exception as e: print("rubika sendDocument", e); return False
     def forward(self, to, from_chat, msg_id):
         self.call("forwardMessage", from_chat_id=from_chat, message_id=msg_id, to_chat_id=to)
     def poll(self):
