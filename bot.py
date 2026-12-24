@@ -1,0 +1,460 @@
+"""ربات هوشمند کافی‌نت دیجی‌تک — نسخه ۳ (تلگرام، بله و روبیکا با یک کد)
+
+مسیر مشتری: منو/جستجو ← اطلاعات و مدارک ← فاکتور (با کد تخفیف و اعتبار معرفی) ← رسید کارت‌به‌کارت ←
+تأیید مدیر ← (کد پیامکی در صورت نیاز) ← انجام ← تحویل نتیجه ← امتیازدهی.
+امکانات ویژه: جستجوی هوشمند خدمت، مبلغ یکتا برای تشخیص سریع واریز، کد تخفیف، باشگاه معرفی دوستان،
+یادآوری خودکار پرداخت، پیگیری با کد سفارش، پشتیبانی داخل ربات، امتیازدهی، پنل مدیر (آمار، صف، پیام همگانی)،
+ساعت کاری، سؤالات متداول، و پاک‌سازی خودکار مدارک مشتری برای حفظ حریم خصوصی.
+اجرا: pip install requests   سپس   python bot.py
+"""
+import json, sqlite3, time, random, threading, re
+from datetime import datetime
+import config as C
+from platforms import BotAPI, Rubika
+
+SETTINGS = "settings.json"
+ADMIN_CODE = str(random.randint(100000, 999999))
+
+def load_settings():
+    try: st = json.load(open(SETTINGS, encoding="utf-8"))
+    except Exception: st = {}
+    for k in ("TOKENS", "ADMIN_IDS"):
+        if k in st: getattr(C, k).update(st[k])
+    for k in ("CARD_NUMBER", "CARD_OWNER", "SUPPORT_TEXT", "SHOP_NAME"):
+        if st.get(k): setattr(C, k, st[k])
+    return st
+
+def save_settings(st):
+    json.dump(st, open(SETTINGS, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+
+def wizard():
+    """راه‌اندازی اولیه بدون نیاز به ویرایش فایل: فقط به سؤال‌ها جواب بدهید."""
+    st = load_settings()
+    if any(C.TOKENS.values()) and "6037-0000" not in C.CARD_NUMBER: return st
+    print("\n===== راه‌اندازی ربات " + C.SHOP_NAME + " =====")
+    print("هر سؤالی که جوابش را ندارید، فقط Enter بزنید.\n")
+    tok = st.setdefault("TOKENS", {})
+    for p, fa in (("bale", "بله"), ("rubika", "روبیکا"), ("telegram", "تلگرام")):
+        v = input(f"توکن ربات {fa}: ").strip()
+        if v: tok[p] = v
+    for k, fa in (("CARD_NUMBER", "شماره کارت (۱۶ رقم)"), ("CARD_OWNER", "نام صاحب کارت"), ("SUPPORT_TEXT", "شماره تماس پشتیبانی")):
+        v = input(fa + ": ").strip()
+        if v: st[k] = ("پشتیبانی: " + v) if k == "SUPPORT_TEXT" else v
+    save_settings(st); return load_settings()
+
+SERV = {s["id"]: s for s in C.SERVICES}
+CATS = dict(getattr(C, "CATEGORIES", []))
+FA = {"filling": "در حال تکمیل", "awaiting_payment": "منتظر پرداخت", "awaiting_review": "در حال بررسی رسید",
+      "approved": "پرداخت تأیید شد، در حال انجام", "done": "انجام شد ✅", "cancelled": "لغو شده"}
+DISCOUNTS = getattr(C, "DISCOUNTS", {})
+REF_BONUS = getattr(C, "REFERRAL_BONUS", 0)
+WORK = getattr(C, "WORK_HOURS", (0, 24))
+FAQ = getattr(C, "FAQ", [])
+REMIND_MIN = getattr(C, "REMIND_AFTER_MIN", 30)
+EXPIRE_H = getattr(C, "EXPIRE_AFTER_HOURS", 24)
+PRIVACY_D = getattr(C, "PRIVACY_DAYS", 7)
+
+lock = threading.Lock()
+db = sqlite3.connect("orders.db", check_same_thread=False)
+db.executescript("""
+CREATE TABLE IF NOT EXISTS orders(id TEXT PRIMARY KEY, platform TEXT, user_id TEXT, service TEXT, data TEXT,
+  status TEXT, created REAL);
+CREATE TABLE IF NOT EXISTS users(platform TEXT, user_id TEXT, chat_id TEXT, joined REAL, ref_by TEXT,
+  credit INTEGER DEFAULT 0, ref_paid INTEGER DEFAULT 0, PRIMARY KEY(platform, user_id));
+""")
+for col, typ in (("amount", "INTEGER"), ("paid_at", "REAL"), ("done_at", "REAL"), ("rating", "INTEGER"),
+                 ("reminded", "INTEGER DEFAULT 0"), ("discount", "INTEGER DEFAULT 0")):
+    try: db.execute(f"ALTER TABLE orders ADD COLUMN {col} {typ}")
+    except sqlite3.OperationalError: pass
+db.commit()
+
+def fmt(n): return f"{int(n):,}".replace(",", "٬")
+def q(sql, args=(), one=False, commit=False):
+    with lock:
+        cur = db.execute(sql, args)
+        if commit: db.commit(); return None
+        return cur.fetchone() if one else cur.fetchall()
+def norm(t):
+    t = (t or "").replace("ي", "ی").replace("ك", "ک").replace("\u200c", " ")
+    return re.sub(r"\s+", " ", t).strip().lower()
+def in_work_hours():
+    h = datetime.now().hour
+    return WORK[0] <= h < WORK[1]
+
+class Shop:
+    def __init__(self, api):
+        self.api, self.P = api, api.name
+        self.admins = {str(a) for a in C.ADMIN_IDS.get(self.P, [])}
+        self.sessions, self.waiting_code, self.admin_send = {}, {}, {}
+        self.wait_discount, self.wait_support, self.wait_broadcast = set(), set(), set()
+
+    # ---------- داده ----------
+    def get(self, oid):
+        r = q("SELECT id,user_id,service,data,status,platform,amount,discount FROM orders WHERE id=?", (oid,), one=True)
+        if not r or r[5] != self.P: return None
+        return {"id": r[0], "user": r[1], "service": r[2], "data": json.loads(r[3]), "status": r[4],
+                "amount": r[6], "discount": r[7] or 0}
+    def save(self, o):
+        q("""INSERT INTO orders(id,platform,user_id,service,data,status,created,amount,discount) VALUES(?,?,?,?,?,?,?,?,?)
+             ON CONFLICT(id) DO UPDATE SET data=excluded.data, status=excluded.status, amount=excluded.amount,
+             discount=excluded.discount""",
+          (o["id"], self.P, str(o["user"]), o["service"], json.dumps(o["data"], ensure_ascii=False), o["status"],
+           time.time(), o.get("amount"), o.get("discount", 0)), commit=True)
+    def set_col(self, oid, col, val): q(f"UPDATE orders SET {col}=? WHERE id=?", (val, oid), commit=True)
+    def user(self, uid):
+        r = q("SELECT credit, ref_by, ref_paid FROM users WHERE platform=? AND user_id=?", (self.P, uid), one=True)
+        return {"credit": r[0], "ref_by": r[1], "ref_paid": r[2]} if r else None
+    def register(self, uid, chat, ref=None):
+        if self.user(uid): return False
+        if ref == uid: ref = None
+        q("INSERT INTO users(platform,user_id,chat_id,joined,ref_by) VALUES(?,?,?,?,?)",
+          (self.P, uid, str(chat), time.time(), ref), commit=True)
+        return True
+    def send(self, chat, text, buttons=None): self.api.send(chat, text, buttons)
+    def to_admins(self, text, buttons=None):
+        for a in self.admins: self.send(a, text, buttons)
+
+    # ---------- منوها ----------
+    def menu(self, chat):
+        b = [[(t, "cat:" + k)] for k, t in CATS.items()] if CATS else \
+            [[(f'{s["title"]} — {fmt(s["price"])} تومان', "svc:" + s["id"])] for s in C.SERVICES]
+        b.append([("📦 سفارش‌های من", "my"), ("🎁 معرفی به دوستان", "ref")])
+        b.append([("💬 پشتیبانی", "support"), ("❓ سؤالات متداول", "faq")])
+        hours = "" if in_work_hours() else f"\n🌙 الان خارج از ساعت کاری هستیم ({WORK[0]} تا {WORK[1]})؛ سفارش ثبت می‌شود و اول وقت انجام می‌شود."
+        self.send(chat, f"به ربات {C.SHOP_NAME} خوش آمدید 🌹\nهمه‌ی کارهای کافی‌نتی شما، بدون مراجعه حضوری، از همین‌جا انجام می‌شود."
+                        f"{hours}\n\n🔎 اسم کار را تایپ کنید (مثلاً «ثنا» یا «وام ازدواج») یا از منو انتخاب کنید:", b)
+
+    def cat_menu(self, chat, cat):
+        b = [[(f'{s["title"]} — {fmt(s["price"])} تومان', "svc:" + s["id"])] for s in C.SERVICES if s.get("cat") == cat]
+        b.append([("🔙 بازگشت", "home")])
+        self.send(chat, f"{CATS.get(cat, '')}\nیکی را انتخاب کنید:", b)
+
+    def search(self, chat, text):
+        words = [w for w in norm(text).split() if len(w) > 1]
+        scored = []
+        for s in C.SERVICES:
+            hay = norm(s["title"] + " " + " ".join(s.get("keywords", [])) + " " + CATS.get(s.get("cat"), ""))
+            sc = sum(1 for w in words if w in hay)
+            if sc: scored.append((sc, s))
+        scored.sort(key=lambda x: -x[0])
+        if not scored: return False
+        b = [[(f'{s["title"]} — {fmt(s["price"])} تومان', "svc:" + s["id"])] for _, s in scored[:8]]
+        b.append([("🔙 منوی اصلی", "home")])
+        self.send(chat, "🔎 این خدمات پیدا شد:", b)
+        return True
+
+    # ---------- سفارش ----------
+    def ask(self, chat, uid):
+        s = self.sessions[uid]; o = self.get(s["order"]); svc = SERV[o["service"]]
+        if s["step"] < len(svc["fields"]):
+            name, kind = svc["fields"][s["step"]]
+            prog = f"({s['step'] + 1} از {len(svc['fields'])}) "
+            self.send(chat, f"{prog}لطفاً «{name}» را بفرستید{' (عکس یا فایل)' if kind == 'file' else ''}:", [[("❌ لغو", "cancel")]])
+            return
+        self.sessions.pop(uid, None)
+        self.invoice(chat, uid, o)
+
+    def price_for(self, o, uid):
+        svc = SERV[o["service"]]; base = svc["price"]
+        disc = o.get("discount", 0) or 0
+        u = self.user(uid) or {"credit": 0}
+        after = max(base - disc, 0)
+        credit = min(u["credit"], after)
+        return base, disc, credit, after - credit
+
+    def invoice(self, chat, uid, o):
+        svc = SERV[o["service"]]
+        base, disc, credit, net = self.price_for(o, uid)
+        tag = random.randint(1, 99) * 10 if net else 0   # مبلغ یکتا برای تشخیص سریع واریز
+        o["amount"] = net + tag; o["status"] = "awaiting_payment"; self.save(o)
+        lines = "\n".join(f"• {k}: {v if isinstance(v, str) else '(فایل دریافت شد)'}" for k, v in o["data"].items())
+        money = f"💰 هزینه‌ی خدمت: {fmt(base)} تومان"
+        if disc: money += f"\n🎁 تخفیف: {fmt(disc)}- تومان"
+        if credit: money += f"\n👥 اعتبار معرفی: {fmt(credit)}- تومان"
+        eta = f"\n⏱ زمان تقریبی انجام: {svc['eta']}" if svc.get("eta") else ""
+        note = f"\nℹ️ {svc['note']}" if svc.get("note") else ""
+        b = [[("🎁 کد تخفیف دارم", "disc:" + o["id"])], [("❌ لغو سفارش", "cancel:" + o["id"])]]
+        if o["amount"] == 0:
+            self.send(chat, f"🧾 فاکتور سفارش {o['id']}\nخدمت: {svc['title']}\n{lines}\n\n{money}\n✅ مبلغ قابل پرداخت: صفر — سفارش برای بررسی ارسال شد.")
+            o["status"] = "awaiting_review"; self.save(o); return self.notify_review(o, None)
+        self.send(chat, f"🧾 فاکتور سفارش {o['id']}\nخدمت: {svc['title']}\n{lines}\n\n{money}\n"
+                        f"✅ مبلغ قابل پرداخت: {fmt(o['amount'])} تومان{eta}{note}\n\n"
+                        f"لطفاً دقیقاً همین مبلغ را به کارت زیر واریز کنید (رقم‌های آخر برای شناسایی سریع پرداخت شماست):\n"
+                        f"💳 {C.CARD_NUMBER}\n👤 به نام: {C.CARD_OWNER}\n\n"
+                        "سپس عکس رسید را همین‌جا بفرستید. سفارش فقط پس از تأیید پرداخت ثبت نهایی می‌شود.", b)
+
+    def pending(self, uid):
+        r = q("SELECT id FROM orders WHERE platform=? AND user_id=? AND status='awaiting_payment' ORDER BY created DESC LIMIT 1",
+              (self.P, str(uid)), one=True)
+        return r[0] if r else None
+
+    def notify_review(self, o, receipt_msg):
+        svc = SERV[o["service"]]
+        lines = "\n".join(f"• {k}: {v if isinstance(v, str) else '(فایل)'}" for k, v in o["data"].items())
+        for a in self.admins:
+            self.send(a, f"🔔 رسید جدید\nسفارش {o['id']} — {svc['title']}\n💰 مبلغ مورد انتظار: {fmt(o['amount'] or 0)} تومان\n{lines}")
+            for v in o["data"].values():
+                if isinstance(v, dict): self.api.forward(a, o["user"], v["msg"])
+            if receipt_msg: self.api.forward(a, o["user"], receipt_msg)
+            self.send(a, f"رسید سفارش {o['id']} را با مبلغ {fmt(o['amount'] or 0)} تومان مقایسه کنید.\n(/ok {o['id']}  یا  /no {o['id']})",
+                      [[("✅ تأیید پرداخت", "ok:" + o["id"]), ("⛔ رد", "no:" + o["id"])]])
+
+    def status_text(self, oid, uid):
+        o = self.get(oid)
+        if not o or o["user"] != uid: return "سفارشی با این کد برای شما پیدا نشد."
+        return f"📦 سفارش {oid}\nخدمت: {SERV[o['service']]['title']}\nوضعیت: {FA.get(o['status'], o['status'])}"
+
+    # ---------- رویداد پیام ----------
+    def on_msg(self, chat, uid, text, has_file, mid):
+        uid = str(uid); text = (text or "").strip()
+        if text.startswith("/start"):
+            parts = text.split()
+            ref = parts[1][4:] if len(parts) > 1 and parts[1].startswith("ref_") else None
+            self.register(uid, chat, ref)
+            self.sessions.pop(uid, None); self.waiting_code.pop(uid, None)
+            self.wait_discount.discard(uid); self.wait_support.discard(uid)
+            return self.menu(chat)
+        self.register(uid, chat)
+        if text == "/myid": return self.send(chat, f"آیدی شما در {self.P}: {chat}")
+        if text.startswith("/setadmin") and text.split()[-1] == ADMIN_CODE:
+            self.admins.add(uid)
+            st = load_settings(); st.setdefault("ADMIN_IDS", {}).setdefault(self.P, [])
+            if uid not in map(str, st["ADMIN_IDS"][self.P]): st["ADMIN_IDS"][self.P].append(uid)
+            save_settings(st)
+            return self.send(chat, "✅ شما مدیر این ربات شدید. برای پنل مدیریت /panel را بفرستید.")
+        if uid in self.admins and self.admin_msg(chat, uid, text, has_file, mid): return
+        if uid in self.waiting_code and text:
+            oid = self.waiting_code.pop(uid)
+            self.to_admins(f"🔑 کد ارسالی مشتری برای سفارش {oid}:\n{text}")
+            return self.send(chat, "کد دریافت شد ✅ کار شما در حال انجام است.")
+        if uid in self.wait_support:
+            self.wait_support.discard(uid)
+            self.to_admins(f"💬 پیام پشتیبانی از کاربر {uid}:\n{text or '(فایل)'}\n\nپاسخ: /reply {uid} متن پاسخ")
+            if has_file:
+                for a in self.admins: self.api.forward(a, chat, mid)
+            return self.send(chat, "پیام شما به پشتیبانی رسید ✅ پاسخ همین‌جا برایتان می‌آید.")
+        if uid in self.wait_discount and text:
+            self.wait_discount.discard(uid)
+            return self.apply_discount(chat, uid, text)
+        if uid in self.sessions:
+            s = self.sessions[uid]; o = self.get(s["order"]); name, kind = SERV[o["service"]]["fields"][s["step"]]
+            if kind == "file" and not has_file: return self.send(chat, "لطفاً عکس یا فایل بفرستید.")
+            if kind == "text" and not text: return self.send(chat, "لطفاً به صورت متن بفرستید.")
+            o["data"][name] = {"msg": mid} if kind == "file" else text
+            self.save(o); s["step"] += 1; return self.ask(chat, uid)
+        oid = self.pending(uid)
+        if oid and has_file:
+            o = self.get(oid); o["status"] = "awaiting_review"; self.save(o); self.set_col(oid, "paid_at", time.time())
+            extra = "" if in_work_hours() else f"\n🌙 الان خارج از ساعت کاری است؛ اول وقت ({WORK[0]}) بررسی می‌شود."
+            self.send(chat, f"✅ رسید سفارش {oid} دریافت شد و در حال بررسی است. نتیجه همین‌جا اطلاع داده می‌شود.{extra}")
+            return self.notify_review(o, mid)
+        m = re.search(r"DT\d{6}", text.upper())
+        if m: return self.send(chat, self.status_text(m.group(0), uid))
+        if oid and not text: return self.send(chat, f"سفارش {oid} منتظر پرداخت است. لطفاً عکس رسید را بفرستید.")
+        if text and self.search(chat, text): return
+        if oid: return self.send(chat, f"سفارش {oid} منتظر پرداخت است. لطفاً عکس رسید کارت‌به‌کارت را بفرستید.")
+        self.menu(chat)
+
+    def apply_discount(self, chat, uid, code):
+        oid = self.pending(uid)
+        if not oid: return self.send(chat, "سفارش منتظر پرداختی ندارید.")
+        o = self.get(oid); pct = DISCOUNTS.get(code.strip().upper())
+        if not pct: return self.send(chat, "❌ کد تخفیف معتبر نیست.", [[("🔁 دوباره", "disc:" + oid), ("ادامه بدون کد", "my")]])
+        o["discount"] = SERV[o["service"]]["price"] * pct // 100
+        self.send(chat, f"🎉 کد تخفیف {pct}٪ اعمال شد.")
+        self.invoice(chat, uid, o)
+
+    # ---------- رویداد دکمه ----------
+    def on_btn(self, chat, uid, d):
+        uid = str(uid); self.register(uid, chat)
+        if d == "home": return self.menu(chat)
+        if d.startswith("cat:"): return self.cat_menu(chat, d[4:])
+        if d.startswith("svc:") and d[4:] in SERV:
+            o = {"id": "DT" + str(random.randint(100000, 999999)), "user": uid, "service": d[4:], "data": {}, "status": "filling"}
+            self.save(o); self.sessions[uid] = {"order": o["id"], "step": 0}
+            svc = SERV[o["service"]]
+            self.send(chat, f"📝 سفارش {o['id']} — {svc['title']}\nهزینه: {fmt(svc['price'])} تومان"
+                            + (f"\n⏱ زمان تقریبی: {svc['eta']}" if svc.get("eta") else ""))
+            return self.ask(chat, uid)
+        if d.startswith("cancel"):
+            oid = d.split(":")[1] if ":" in d else self.sessions.get(uid, {}).get("order")
+            self.sessions.pop(uid, None)
+            o = self.get(oid) if oid else None
+            if o and o["user"] == uid and o["status"] in ("filling", "awaiting_payment"): o["status"] = "cancelled"; self.save(o)
+            self.send(chat, "سفارش لغو شد."); return self.menu(chat)
+        if d.startswith("disc:"):
+            self.wait_discount.add(uid); return self.send(chat, "کد تخفیف را بفرستید:")
+        if d == "my":
+            rows = q("SELECT id,service,status FROM orders WHERE platform=? AND user_id=? AND status!='filling' ORDER BY created DESC LIMIT 10",
+                     (self.P, uid))
+            return self.send(chat, "\n".join(f"{r[0]} — {SERV.get(r[1], {}).get('title', r[1])} — {FA.get(r[2], r[2])}" for r in rows)
+                             or "هنوز سفارشی ندارید.")
+        if d == "ref":
+            u = self.user(uid) or {"credit": 0}
+            link = getattr(C, "BOT_LINKS", {}).get(self.P, "")
+            lk = f"\n\n🔗 لینک اختصاصی شما:\n{link}?start=ref_{uid}" if link and self.P != "rubika" else f"\n\nکد معرف شما: ref_{uid}"
+            return self.send(chat, f"🎁 باشگاه دوستان {C.SHOP_NAME}\nهر دوستی که با لینک شما بیاید و اولین سفارشش انجام شود، "
+                                   f"{fmt(REF_BONUS)} تومان اعتبار برای سفارش بعدی شما ثبت می‌شود.\n💰 اعتبار فعلی شما: {fmt(u['credit'])} تومان{lk}")
+        if d == "support":
+            self.wait_support.add(uid)
+            return self.send(chat, f"💬 سؤال یا مشکل خود را بنویسید تا مستقیم به پشتیبانی برسد.\n{C.SUPPORT_TEXT}", [[("🔙 منوی اصلی", "home")]])
+        if d == "faq":
+            return self.send(chat, "❓ سؤالات متداول\n\n" + "\n\n".join(f"🔹 {a}\n{b}" for a, b in FAQ), [[("🔙 منوی اصلی", "home")]])
+        if d.startswith("rate:"):
+            _, oid, n = d.split(":")
+            o = self.get(oid)
+            if o and o["user"] == uid:
+                self.set_col(oid, "rating", int(n))
+                self.send(chat, "سپاس از امتیاز شما 🌹" + ("" if int(n) >= 4 else "\nحتماً بررسی می‌کنیم تا بهتر شویم."))
+                self.to_admins(f"{'⭐' * int(n)} امتیاز سفارش {oid}")
+            return
+        if uid in self.admins:
+            if d.startswith("adm:"): return self.admin_panel(chat, uid, d[4:])
+            if ":" in d: self.admin_action(chat, *d.split(":", 1))
+
+    # ---------- مدیر ----------
+    def admin_msg(self, chat, uid, text, has_file, mid):
+        parts = text.split()
+        cmd = parts[0] if parts else ""
+        if cmd in ("/panel", "/admin"): self.admin_panel(chat, uid, "home"); return True
+        if cmd == "/stats": self.admin_panel(chat, uid, "stats"); return True
+        if cmd == "/pending": self.admin_panel(chat, uid, "pending"); return True
+        if cmd in ("/ok", "/no", "/done", "/code") and len(parts) > 1:
+            self.admin_action(chat, cmd[1:], parts[1]); return True
+        if cmd == "/send" and len(parts) > 1:
+            self.admin_send[uid] = parts[1]; self.send(chat, "فایل یا متن نتیجه را بفرستید."); return True
+        if cmd == "/reply" and len(parts) > 2:
+            self.send(parts[1], f"💬 پاسخ پشتیبانی {C.SHOP_NAME}:\n{' '.join(parts[2:])}"); self.send(chat, "پاسخ ارسال شد."); return True
+        if cmd == "/broadcast" and len(parts) > 1:
+            self.broadcast(chat, text.split(None, 1)[1]); return True
+        if uid in self.wait_broadcast and text:
+            self.wait_broadcast.discard(uid); self.broadcast(chat, text); return True
+        if uid in self.admin_send:
+            o = self.get(self.admin_send.pop(uid))
+            if o:
+                self.api.forward(o["user"], chat, mid)
+                self.send(o["user"], f"📎 نتیجه سفارش {o['id']} از طرف {C.SHOP_NAME} برای شما ارسال شد.")
+                self.send(chat, "ارسال شد.")
+            return True
+        return False
+
+    def broadcast(self, chat, text):
+        rows = q("SELECT chat_id FROM users WHERE platform=?", (self.P,))
+        n = 0
+        for (c,) in rows:
+            if str(c) in self.admins: continue
+            self.send(c, f"📣 {C.SHOP_NAME}\n{text}"); n += 1; time.sleep(0.05)
+        self.send(chat, f"پیام برای {n} نفر ارسال شد.")
+
+    def admin_panel(self, chat, uid, page):
+        b = [[("📊 آمار", "adm:stats"), ("🕒 صف کارها", "adm:pending")], [("📣 پیام همگانی", "adm:bc")]]
+        if page == "home": return self.send(chat, f"🛠 پنل مدیریت {C.SHOP_NAME} ({self.P})", b)
+        if page == "stats":
+            day = time.time() - 86400; month = time.time() - 30 * 86400
+            def agg(since):
+                r = q("SELECT COUNT(*), COALESCE(SUM(amount),0) FROM orders WHERE platform=? AND status IN ('approved','done') AND COALESCE(paid_at,created)>=?",
+                      (self.P, since), one=True)
+                return r
+            d1, m1 = agg(day), agg(month)
+            users = q("SELECT COUNT(*) FROM users WHERE platform=?", (self.P,), one=True)[0]
+            rt = q("SELECT AVG(rating), COUNT(rating) FROM orders WHERE platform=? AND rating IS NOT NULL", (self.P,), one=True)
+            top = q("SELECT service, COUNT(*) c FROM orders WHERE platform=? AND status IN ('approved','done') GROUP BY service ORDER BY c DESC LIMIT 3", (self.P,))
+            tops = "\n".join(f"  • {SERV.get(s, {}).get('title', s)}: {c}" for s, c in top) or "  —"
+            return self.send(chat, f"📊 آمار {self.P}\n\n۲۴ ساعت اخیر: {d1[0]} سفارش — {fmt(d1[1])} تومان\n"
+                                   f"۳۰ روز اخیر: {m1[0]} سفارش — {fmt(m1[1])} تومان\n👥 کاربران: {users}\n"
+                                   f"⭐ میانگین امتیاز: {round(rt[0], 1) if rt[0] else '—'} ({rt[1]} رأی)\n🔥 پرطرفدارها:\n{tops}", b)
+        if page == "pending":
+            rows = q("SELECT id, service, status, amount FROM orders WHERE platform=? AND status IN ('awaiting_review','approved') ORDER BY created", (self.P,))
+            if not rows: return self.send(chat, "صف خالی است ✅", b)
+            for oid, s, st, amt in rows[:15]:
+                bb = [[("✅ تأیید", "ok:" + oid), ("⛔ رد", "no:" + oid)]] if st == "awaiting_review" else \
+                     [[("🔑 کد", "code:" + oid), ("📬 انجام شد", "done:" + oid)]]
+                self.send(chat, f"{oid} — {SERV.get(s, {}).get('title', s)}\n{FA[st]} — {fmt(amt or 0)} تومان", bb)
+            return
+        if page == "bc":
+            self.wait_broadcast.add(uid); return self.send(chat, "متن پیام همگانی را بفرستید:")
+
+    def admin_action(self, chat, act, oid):
+        o = self.get(oid)
+        if not o: return self.send(chat, "سفارش پیدا نشد.")
+        if act == "ok" and o["status"] == "awaiting_review":
+            o["status"] = "approved"; self.save(o)
+            u = self.user(o["user"]) or {"credit": 0}
+            _, _, credit, _ = self.price_for(o, o["user"])
+            if credit: q("UPDATE users SET credit=credit-? WHERE platform=? AND user_id=?", (credit, self.P, o["user"]), commit=True)
+            eta = SERV[o["service"]].get("eta")
+            self.send(o["user"], f"🎉 پرداخت سفارش {oid} تأیید شد و سفارش شما ثبت نهایی شد. کار شما در حال انجام است."
+                                 + (f"\n⏱ زمان تقریبی: {eta}" if eta else "") + f"\n{C.SUPPORT_TEXT}")
+            self.send(chat, f"سفارش {oid} تأیید شد.", [[("🔑 درخواست کد از مشتری", "code:" + oid)], [("📬 کار انجام شد", "done:" + oid)]])
+        elif act == "no" and o["status"] == "awaiting_review":
+            o["status"] = "awaiting_payment"; self.save(o)
+            self.send(o["user"], f"⛔ رسید سفارش {oid} تأیید نشد. لطفاً رسید صحیح با مبلغ {fmt(o['amount'] or 0)} تومان را بفرستید.\n{C.SUPPORT_TEXT}")
+            self.send(chat, f"رسید {oid} رد شد.")
+        elif act == "code" and o["status"] == "approved":
+            self.waiting_code[o["user"]] = oid
+            self.send(o["user"], f"🔑 برای ادامه‌ی سفارش {oid}، یک کد تأیید به گوشی شما پیامک شده. لطفاً کد را همین‌جا بفرستید.")
+            self.send(chat, f"از مشتری {oid} کد خواسته شد؛ به محض ارسال برایتان می‌آید.")
+        elif act == "done" and o["status"] == "approved":
+            o["status"] = "done"; self.save(o); self.set_col(oid, "done_at", time.time())
+            self.send(o["user"], f"✅ سفارش {oid} انجام شد. از اعتماد شما به {C.SHOP_NAME} سپاسگزاریم 🌹\nبه کار ما چه امتیازی می‌دهید؟",
+                      [[("⭐⭐⭐⭐⭐", f"rate:{oid}:5")], [("⭐⭐⭐⭐", f"rate:{oid}:4"), ("⭐⭐⭐", f"rate:{oid}:3")],
+                       [("⭐⭐", f"rate:{oid}:2"), ("⭐", f"rate:{oid}:1")]])
+            self.reward_referrer(o["user"])
+            self.send(chat, f"سفارش {oid} بسته شد. برای ارسال فایل نتیجه: /send {oid}")
+        else:
+            self.send(chat, "این عملیات برای وضعیت فعلی سفارش ممکن نیست.")
+
+    def reward_referrer(self, uid):
+        u = self.user(uid)
+        if not u or not u["ref_by"] or u["ref_paid"] or not REF_BONUS: return
+        if not self.user(u["ref_by"]): return
+        q("UPDATE users SET credit=credit+? WHERE platform=? AND user_id=?", (REF_BONUS, self.P, u["ref_by"]), commit=True)
+        q("UPDATE users SET ref_paid=1 WHERE platform=? AND user_id=?", (self.P, uid), commit=True)
+        r = q("SELECT chat_id FROM users WHERE platform=? AND user_id=?", (self.P, u["ref_by"]), one=True)
+        if r: self.send(r[0], f"🎁 دوستی که معرفی کرده بودید اولین سفارشش را انجام داد؛ {fmt(REF_BONUS)} تومان اعتبار گرفتید!")
+
+    # ---------- کارهای زمان‌بندی‌شده ----------
+    def housekeeping(self):
+        while True:
+            try:
+                now = time.time()
+                for oid, user, amt in q("SELECT id,user_id,amount FROM orders WHERE platform=? AND status='awaiting_payment' AND reminded=0 AND created<?",
+                                        (self.P, now - REMIND_MIN * 60)):
+                    self.send(user, f"⏰ یادآوری: سفارش {oid} منتظر پرداخت {fmt(amt or 0)} تومان است. بعد از واریز، عکس رسید را بفرستید.",
+                              [[("❌ لغو سفارش", "cancel:" + oid)]])
+                    self.set_col(oid, "reminded", 1)
+                for oid, user in q("SELECT id,user_id FROM orders WHERE platform=? AND status IN ('awaiting_payment','filling') AND created<?",
+                                   (self.P, now - EXPIRE_H * 3600)):
+                    self.set_col(oid, "status", "cancelled")
+                # حریم خصوصی: پاک کردن اطلاعات و مدارک سفارش‌های تمام‌شده
+                q("UPDATE orders SET data='{}' WHERE platform=? AND status IN ('done','cancelled') AND data!='{}' AND created<?",
+                  (self.P, now - PRIVACY_D * 86400), commit=True)
+            except Exception as e: print(self.P, "housekeeping:", e)
+            time.sleep(60)
+
+    def run(self):
+        print(f"✅ ربات روی {self.P} اجرا شد.")
+        threading.Thread(target=self.housekeeping, daemon=True).start()
+        while True:
+            try:
+                for ev in self.api.poll():
+                    try:
+                        if ev[0] == "msg": self.on_msg(*ev[1:])
+                        else: self.on_btn(*ev[1:])
+                    except Exception as e: print(self.P, "error:", e)
+            except Exception as e:
+                print(self.P, "poll error:", e); time.sleep(5)
+
+def main():
+    wizard()
+    print(f"\n🔐 کد مدیر: برای مدیر شدن، در هر ربات این را بفرستید:  /setadmin {ADMIN_CODE}\n")
+    apis, T = [], C.TOKENS
+    if T.get("telegram"): apis.append(BotAPI("telegram", f"https://api.telegram.org/bot{T['telegram']}/"))
+    if T.get("bale"): apis.append(BotAPI("bale", f"https://tapi.bale.ai/bot{T['bale']}/"))
+    if T.get("rubika"): apis.append(Rubika(T["rubika"]))
+    if not apis: return print("هیچ توکنی در config.py وارد نشده.")
+    for a in apis: threading.Thread(target=Shop(a).run, daemon=True).start()
+    while True: time.sleep(60)
+
+if __name__ == "__main__":
+    main()
