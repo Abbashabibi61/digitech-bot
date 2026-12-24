@@ -87,6 +87,7 @@ class Shop:
         self.admins = {str(a) for a in C.ADMIN_IDS.get(self.P, [])}
         self.sessions, self.waiting_code, self.admin_send = {}, {}, {}
         self.wait_discount, self.wait_support, self.wait_broadcast = set(), set(), set()
+        self.last_order, self.pending_fwd = {}, {}
 
     # ---------- داده ----------
     def get(self, oid):
@@ -334,7 +335,12 @@ class Shop:
             if o:
                 self.api.forward(o["user"], chat, mid)
                 self.send(o["user"], f"📎 نتیجه سفارش {o['id']} از طرف {C.SHOP_NAME} برای شما ارسال شد.")
-                self.send(chat, "ارسال شد.")
+                self.send(chat, f"✅ برای مشتری سفارش {o['id']} ارسال شد.")
+            return True
+        if (has_file or text) and not text.startswith("/") and self.last_order.get(str(chat)):
+            oid = self.last_order[str(chat)]
+            self.pending_fwd[str(chat)] = (chat, mid)
+            self.send(chat, f"این را برای مشتری سفارش {oid} بفرستم؟", [[("✅ بله، بفرست", "fwd:" + oid)]])
             return True
         return False
 
@@ -368,7 +374,7 @@ class Shop:
             if not rows: return self.send(chat, "صف خالی است ✅", b)
             for oid, s, st, amt in rows[:15]:
                 bb = [[("✅ تأیید", "ok:" + oid), ("⛔ رد", "no:" + oid)]] if st == "awaiting_review" else \
-                     [[("🔑 کد", "code:" + oid), ("📬 انجام شد", "done:" + oid)]]
+                     [[("🔑 کد", "code:" + oid), ("📤 نتیجه", "send:" + oid), ("📬 انجام شد", "done:" + oid)]]
                 self.send(chat, f"{oid} — {SERV.get(s, {}).get('title', s)}\n{FA[st]} — {fmt(amt or 0)} تومان", bb)
             return
         if page == "bc":
@@ -377,6 +383,16 @@ class Shop:
     def admin_action(self, chat, act, oid):
         o = self.get(oid)
         if not o: return self.send(chat, "سفارش پیدا نشد.")
+        self.last_order[str(chat)] = oid
+        if act == "send":
+            self.admin_send[str(chat)] = oid
+            return self.send(chat, f"📤 فایل، عکس یا متن نتیجه‌ی سفارش {oid} را بفرستید تا برای مشتری برود.")
+        if act == "fwd":
+            p = self.pending_fwd.pop(str(chat), None)
+            if not p: return self.send(chat, "پیامی برای ارسال پیدا نشد.")
+            self.api.forward(o["user"], p[0], p[1])
+            self.send(o["user"], f"📎 نتیجه سفارش {oid} از طرف {C.SHOP_NAME} برای شما ارسال شد.")
+            return self.send(chat, f"✅ برای مشتری سفارش {oid} ارسال شد.")
         if act == "ok" and o["status"] == "awaiting_review":
             o["status"] = "approved"; self.save(o)
             u = self.user(o["user"]) or {"credit": 0}
@@ -385,7 +401,8 @@ class Shop:
             eta = SERV[o["service"]].get("eta")
             self.send(o["user"], f"🎉 پرداخت سفارش {oid} تأیید شد و سفارش شما ثبت نهایی شد. کار شما در حال انجام است."
                                  + (f"\n⏱ زمان تقریبی: {eta}" if eta else "") + f"\n{C.SUPPORT_TEXT}")
-            self.send(chat, f"سفارش {oid} تأیید شد.", [[("🔑 درخواست کد از مشتری", "code:" + oid)], [("📬 کار انجام شد", "done:" + oid)]])
+            self.send(chat, f"سفارش {oid} تأیید شد.", [[("🔑 درخواست کد از مشتری", "code:" + oid)], [("📤 ارسال نتیجه به مشتری", "send:" + oid)],
+                       [("📬 کار انجام شد", "done:" + oid)]])
         elif act == "no" and o["status"] == "awaiting_review":
             o["status"] = "awaiting_payment"; self.save(o)
             self.send(o["user"], f"⛔ رسید سفارش {oid} تأیید نشد. لطفاً رسید صحیح با مبلغ {fmt(o['amount'] or 0)} تومان را بفرستید.\n{C.SUPPORT_TEXT}")
@@ -400,7 +417,7 @@ class Shop:
                       [[("⭐⭐⭐⭐⭐", f"rate:{oid}:5")], [("⭐⭐⭐⭐", f"rate:{oid}:4"), ("⭐⭐⭐", f"rate:{oid}:3")],
                        [("⭐⭐", f"rate:{oid}:2"), ("⭐", f"rate:{oid}:1")]])
             self.reward_referrer(o["user"])
-            self.send(chat, f"سفارش {oid} بسته شد. برای ارسال فایل نتیجه: /send {oid}")
+            self.send(chat, f"سفارش {oid} بسته شد.", [[("📤 ارسال نتیجه به مشتری", "send:" + oid)]])
         else:
             self.send(chat, "این عملیات برای وضعیت فعلی سفارش ممکن نیست.")
 
