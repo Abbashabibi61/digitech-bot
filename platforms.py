@@ -1,7 +1,7 @@
 """آداپتورهای پیام‌رسان: همه را به یک شکل واحد تبدیل می‌کند.
 رویدادها: ("msg", chat, user, text, has_file, msg_id) یا ("btn", chat, user, data)
 """
-import time, requests
+import time, json, requests
 
 class BotAPI:  # تلگرام و بله (API یکسان)
     def __init__(self, name, base):
@@ -14,6 +14,14 @@ class BotAPI:  # تلگرام و بله (API یکسان)
         if buttons:
             p["reply_markup"] = {"inline_keyboard": [[{"text": t, "callback_data": d} for t, d in row] for row in buttons]}
         self.call("sendMessage", **p)
+    def send_photo(self, chat, png, caption="", buttons=None):
+        data = {"chat_id": chat, "caption": caption[:1000]}
+        if buttons:
+            data["reply_markup"] = json.dumps({"inline_keyboard": [[{"text": t, "callback_data": d} for t, d in row] for row in buttons]}, ensure_ascii=False)
+        try:
+            r = requests.post(self.base + "sendPhoto", data=data, files={"photo": ("invoice.png", png, "image/png")}, timeout=60).json()
+            return bool(r.get("ok"))
+        except Exception as e: print(self.name, "sendPhoto", e); return False
     def forward(self, to, from_chat, msg_id):
         r = self.call("copyMessage", chat_id=to, from_chat_id=from_chat, message_id=msg_id)
         if not r.get("ok"): self.call("forwardMessage", chat_id=to, from_chat_id=from_chat, message_id=msg_id)
@@ -48,6 +56,21 @@ class Rubika:
                                 "resize_keyboard": True, "one_time_keyboard": False}
             p["chat_keypad_type"] = "New"
         self.call("sendMessage", **p)
+    def send_photo(self, chat, png, caption="", buttons=None):
+        try:
+            up = self.call("requestSendFile", type="Image").get("upload_url")
+            if not up: return False
+            r = requests.post(up, files={"file": ("invoice.png", png, "image/png")}, timeout=60).json()
+            fid = (r.get("data") or {}).get("file_id")
+            if not fid: return False
+            p = {"chat_id": chat, "file_id": fid, "text": caption}
+            if buttons:
+                self.keys[chat] = {t: d for row in buttons for t, d in row}
+                p["chat_keypad"] = {"rows": [{"buttons": [{"id": d[:60], "type": "Simple", "button_text": t} for t, d in row]} for row in buttons],
+                                    "resize_keyboard": True, "one_time_keyboard": False}
+                p["chat_keypad_type"] = "New"
+            return bool(self.call("sendFile", **p).get("message_id"))
+        except Exception as e: print("rubika sendFile", e); return False
     def forward(self, to, from_chat, msg_id):
         self.call("forwardMessage", from_chat_id=from_chat, message_id=msg_id, to_chat_id=to)
     def poll(self):
