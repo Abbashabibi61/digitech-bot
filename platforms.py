@@ -1,7 +1,7 @@
 """آداپتورهای پیام‌رسان: همه را به یک شکل واحد تبدیل می‌کند.
 رویدادها: ("msg", chat, user, text, has_file, msg_id) یا ("btn", chat, user, data)
 """
-import time, json, requests
+import os, time, json, requests
 
 class BotAPI:  # تلگرام و بله (API یکسان)
     def __init__(self, name, base):
@@ -43,6 +43,16 @@ class Rubika:
     def __init__(self, token):
         self.name, self.base = "rubika", f"https://botapi.rubika.ir/v3/{token}/"
         self.offset, self.started, self.keys = None, time.time() - 5, {}
+        self.kfile = os.path.join(os.path.dirname(os.path.abspath(__file__)), "rubika_keys.json")
+        try: self.allkeys = json.load(open(self.kfile, encoding="utf-8"))
+        except Exception: self.allkeys = {}
+    def _remember(self, chat, buttons):
+        m = {t: d for row in buttons for t, d in row}
+        self.keys[chat] = m
+        if any(self.allkeys.get(t) != d for t, d in m.items()):
+            self.allkeys.update(m)
+            try: json.dump(self.allkeys, open(self.kfile, "w", encoding="utf-8"), ensure_ascii=False)
+            except Exception: pass
     def call(self, method, **p):
         try:
             r = requests.post(self.base + method, json=p, timeout=30).json()
@@ -51,7 +61,7 @@ class Rubika:
     def send(self, chat, text, buttons=None):
         p = {"chat_id": chat, "text": text}
         if buttons:
-            self.keys[chat] = {t: d for row in buttons for t, d in row}
+            self._remember(chat, buttons)
             p["chat_keypad"] = {"rows": [{"buttons": [{"id": d[:60], "type": "Simple", "button_text": t} for t, d in row]} for row in buttons],
                                 "resize_keyboard": True, "one_time_keyboard": False}
             p["chat_keypad_type"] = "New"
@@ -65,7 +75,7 @@ class Rubika:
             if not fid: return False
             p = {"chat_id": chat, "file_id": fid, "text": caption}
             if buttons:
-                self.keys[chat] = {t: d for row in buttons for t, d in row}
+                self._remember(chat, buttons)
                 p["chat_keypad"] = {"rows": [{"buttons": [{"id": d[:60], "type": "Simple", "button_text": t} for t, d in row]} for row in buttons],
                                     "resize_keyboard": True, "one_time_keyboard": False}
                 p["chat_keypad_type"] = "New"
@@ -86,7 +96,7 @@ class Rubika:
             if int(m.get("time", 0) or 0) and int(m["time"]) < self.started: continue
             got = True; chat = u["chat_id"]; text = m.get("text", "") or ""
             bid = (m.get("aux_data") or {}).get("button_id")
-            data = self.keys.get(chat, {}).get(text)
+            data = self.keys.get(chat, {}).get(text) or self.allkeys.get(text)
             if data or bid:
                 yield ("btn", chat, chat, data or bid)
             else:
