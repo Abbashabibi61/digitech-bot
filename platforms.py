@@ -1,0 +1,71 @@
+"""آداپتورهای پیام‌رسان: همه را به یک شکل واحد تبدیل می‌کند.
+رویدادها: ("msg", chat, user, text, has_file, msg_id) یا ("btn", chat, user, data)
+"""
+import time, requests
+
+class BotAPI:  # تلگرام و بله (API یکسان)
+    def __init__(self, name, base):
+        self.name, self.base, self.offset = name, base, 0
+    def call(self, method, **p):
+        try: return requests.post(self.base + method, json=p, timeout=60).json()
+        except Exception as e: print(self.name, method, e); return {}
+    def send(self, chat, text, buttons=None):
+        p = {"chat_id": chat, "text": text}
+        if buttons:
+            p["reply_markup"] = {"inline_keyboard": [[{"text": t, "callback_data": d} for t, d in row] for row in buttons]}
+        self.call("sendMessage", **p)
+    def forward(self, to, from_chat, msg_id):
+        r = self.call("copyMessage", chat_id=to, from_chat_id=from_chat, message_id=msg_id)
+        if not r.get("ok"): self.call("forwardMessage", chat_id=to, from_chat_id=from_chat, message_id=msg_id)
+    def poll(self):
+        r = self.call("getUpdates", offset=self.offset, timeout=30)
+        if not r: time.sleep(3)
+        for u in r.get("result", []):
+            self.offset = u["update_id"] + 1
+            if "message" in u:
+                m = u["message"]
+                yield ("msg", m["chat"]["id"], m["from"]["id"], m.get("text", "") or m.get("caption", ""),
+                       any(k in m for k in ("photo", "document")), m["message_id"])
+            elif "callback_query" in u:
+                q = u["callback_query"]; self.call("answerCallbackQuery", callback_query_id=q["id"])
+                yield ("btn", q["message"]["chat"]["id"], q["from"]["id"], q.get("data", ""))
+
+class Rubika:
+    """روبیکا: دکمه‌های شیشه‌ای فقط با وب‌هوک کار می‌کنند، پس از کیبورد پایین چت (chat_keypad) استفاده می‌شود."""
+    def __init__(self, token):
+        self.name, self.base = "rubika", f"https://botapi.rubika.ir/v3/{token}/"
+        self.offset, self.started, self.keys = None, time.time() - 5, {}
+    def call(self, method, **p):
+        try:
+            r = requests.post(self.base + method, json=p, timeout=30).json()
+            return r.get("data", {}) if r.get("status") == "OK" else {}
+        except Exception as e: print("rubika", method, e); return {}
+    def send(self, chat, text, buttons=None):
+        p = {"chat_id": chat, "text": text}
+        if buttons:
+            self.keys[chat] = {t: d for row in buttons for t, d in row}
+            p["chat_keypad"] = {"rows": [{"buttons": [{"id": d[:60], "type": "Simple", "button_text": t} for t, d in row]} for row in buttons],
+                                "resize_keyboard": True, "one_time_keyboard": False}
+            p["chat_keypad_type"] = "New"
+        self.call("sendMessage", **p)
+    def forward(self, to, from_chat, msg_id):
+        self.call("forwardMessage", from_chat_id=from_chat, message_id=msg_id, to_chat_id=to)
+    def poll(self):
+        p = {"limit": 50}
+        if self.offset: p["offset_id"] = self.offset
+        r = self.call("getUpdates", **p)
+        if r.get("next_offset_id"): self.offset = r["next_offset_id"]
+        got = False
+        for u in r.get("updates", []):
+            if u.get("type") != "NewMessage": continue
+            m = u.get("new_message") or {}
+            if m.get("sender_type") == "Bot": continue
+            if int(m.get("time", 0) or 0) and int(m["time"]) < self.started: continue
+            got = True; chat = u["chat_id"]; text = m.get("text", "") or ""
+            bid = (m.get("aux_data") or {}).get("button_id")
+            data = self.keys.get(chat, {}).get(text)
+            if data or bid:
+                yield ("btn", chat, chat, data or bid)
+            else:
+                yield ("msg", chat, chat, text, bool(m.get("file")), m["message_id"])
+        if not got: time.sleep(1.5)
