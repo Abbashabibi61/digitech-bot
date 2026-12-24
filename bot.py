@@ -15,7 +15,7 @@ try:
     import invoice as INV
 except Exception:
     INV = None
-import jdate as J, reports as REP, assistant as AI
+import jdate as J, reports as REP, assistant as AI, photo_tools as PT
 
 SETTINGS = "settings.json"
 ADMIN_CODE = str(random.randint(100000, 999999))
@@ -112,7 +112,7 @@ class Shop:
         self.sessions, self.waiting_code, self.admin_send = {}, {}, {}
         self.wait_discount, self.wait_support, self.wait_broadcast = set(), set(), set()
         self.last_order, self.pending_fwd, self.wait_quote = {}, {}, {}
-        self.wait_ai, self.wait_price = set(), {}
+        self.wait_ai, self.wait_price, self.wait_tool = set(), {}, {}
 
     # ---------- داده ----------
     def get(self, oid):
@@ -153,6 +153,8 @@ class Shop:
 
     def cat_menu(self, chat, cat):
         b = [[(f'{s["title"]} — {ptxt(s)}', "svc:" + s["id"])] for s in C.SERVICES if s.get("cat") == cat]
+        if cat == "ai_photo" and PT.OK:
+            b = [[(f"🆓 {t}", "tool:" + k)] for k, t in PT.TOOLS.items()] + b
         b.append([("🔙 بازگشت", "home")])
         self.send(chat, f"{CATS.get(cat, '')}\nیکی را انتخاب کنید:", b)
 
@@ -293,6 +295,16 @@ class Shop:
             if has_file:
                 for a in self.admins: self.api.forward(a, chat, mid)
             return self.send(chat, "پیام شما به پشتیبانی رسید ✅ پاسخ همین‌جا برایتان می‌آید.")
+        if uid in self.wait_tool and has_file and uid not in self.sessions:
+            tool = self.wait_tool.pop(uid)
+            self.send(chat, "⏳ در حال آماده‌سازی…")
+            data = getattr(self.api, "download", lambda *a: None)(chat, mid)
+            r = PT.run(tool, data) if data else None
+            if not r: return self.send(chat, "⚠️ نشد عکس را پردازش کنم. دوباره بفرستید یا از خدمات ادیت عکس سفارش بدهید.", [[("🎨 خدمات ادیت عکس", "cat:ai_photo")]])
+            out, name, info = r
+            ok = getattr(self.api, "send_document", lambda *a: False)(chat, out, name, f"✅ آماده شد — {info}\n{C.SHOP_NAME}")
+            return self.send(chat, ("" if ok else "⚠️ ارسال فایل ممکن نشد.\n") + "ادیت حرفه‌ای‌تر (پس‌زمینه، روتوش، لباس رسمی) هم داریم 👇",
+                             [[("🎨 خدمات ادیت عکس", "cat:ai_photo")], [("🔙 منوی اصلی", "home")]])
         if uid in self.wait_ai and text and not text.startswith("/") and uid not in self.sessions:
             return self.assist(chat, text)
         if uid in self.wait_discount and text:
@@ -336,7 +348,11 @@ class Shop:
     # ---------- رویداد دکمه ----------
     def on_btn(self, chat, uid, d):
         uid = str(uid); self.register(uid, chat)
-        if d == "home": self.wait_ai.discard(uid); return self.menu(chat)
+        if d == "home": self.wait_ai.discard(uid); self.wait_tool.pop(uid, None); return self.menu(chat)
+        if d.startswith("tool:") and d[5:] in PT.TOOLS:
+            self.wait_tool[uid] = d[5:]
+            return self.send(chat, f"{PT.TOOLS[d[5:]]}\nعکس را بفرستید (بهتر است به صورت «فایل» بفرستید تا کیفیت کم نشود). رایگان و فوری ⚡",
+                             [[("🔙 منوی اصلی", "home")]])
         if d == "ai":
             self.wait_ai.add(uid)
             return self.send(chat, "🤖 دستیار هوشمند دیجی‌تک\nسؤالتان را بنویسید؛ مثلاً «برای وام ازدواج چه مدارکی لازم است؟» یا «سوءپیشینه چقدر می‌شود؟»",
