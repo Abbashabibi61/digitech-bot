@@ -253,6 +253,7 @@ class Shop:
             self.wait_discount.discard(uid); self.wait_support.discard(uid)
             return self.menu(chat)
         self.register(uid, chat)
+        if text == "/help": return self.on_btn(chat, uid, "faq")
         if text == "/myid": return self.send(chat, f"آیدی شما در {self.P}: {chat}")
         if text.startswith("/setadmin") and text.split()[-1] == ADMIN_CODE:
             self.admins.add(uid)
@@ -511,8 +512,20 @@ class Shop:
             except Exception as e: print(self.P, "housekeeping:", e)
             time.sleep(60)
 
+    def profile(self):
+        """نام و توضیحات ربات را طوری تنظیم می‌کند که با جستجوی فارسی پیدا شود."""
+        if self.P != "telegram": return
+        try:
+            self.api.call("setMyName", name=C.BOT_DISPLAY_NAME)
+            self.api.call("setMyShortDescription", short_description=C.BOT_SHORT_DESC)
+            self.api.call("setMyDescription", description=C.BOT_DESC)
+            self.api.call("setMyCommands", commands=[{"command": "start", "description": "منوی خدمات کافینت آنلاین"},
+                                                    {"command": "help", "description": "راهنما و پشتیبانی"}])
+        except Exception as e: print(self.P, "profile:", e)
+
     def run(self):
         print(f"✅ ربات روی {self.P} اجرا شد.")
+        threading.Thread(target=self.profile, daemon=True).start()
         threading.Thread(target=self.housekeeping, daemon=True).start()
         while True:
             try:
