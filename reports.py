@@ -3,12 +3,12 @@ import io, csv, json
 from collections import defaultdict
 import jdate as J
 
-SOLD = ("approved", "done")
+SOLD = ("approved", "shipped", "done")
 PF = {"telegram": "تلگرام", "bale": "بله", "rubika": "روبیکا"}
 
 def fetch(q, start, end):
     return q("SELECT id, platform, service, status, amount, discount, quote, COALESCE(paid_at, created), customer, rating "
-             "FROM orders WHERE status IN ('approved','done') AND COALESCE(paid_at, created)>=? AND COALESCE(paid_at, created)<? "
+             "FROM orders WHERE status IN ('approved','shipped','done') AND COALESCE(paid_at, created)>=? AND COALESCE(paid_at, created)<? "
              "ORDER BY COALESCE(paid_at, created)", (start, end))
 
 def build(q, kind, SERV, CATS):
@@ -45,7 +45,7 @@ def text(rep, fmt):
 def excel(rep, SERV, shop):
     """بایت‌های فایل و نام فایل را برمی‌گرداند."""
     fname = f"sales_{rep['kind']}_{rep['title'].replace(' ', '_').replace('/', '-')}"
-    status_fa = {"approved": "در حال انجام", "done": "انجام شد"}
+    status_fa = {"approved": "در حال انجام", "shipped": "ارسال شد", "done": "انجام شد"}
     detail = [[r[0], J.jstr(r[7]), PF.get(r[1], r[1]), SERV.get(r[2], {}).get("title", r[2]), r[8] or "",
                status_fa.get(r[3], r[3]), (r[4] or 0) + (r[5] or 0), r[5] or 0, r[4] or 0, r[9] or ""] for r in rep["rows"]]
     head = ["شماره سفارش", "تاریخ و ساعت", "پیام‌رسان", "خدمت", "مشتری", "وضعیت", "مبلغ پایه", "تخفیف", "مبلغ پرداختی (تومان)", "امتیاز"]
