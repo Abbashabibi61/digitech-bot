@@ -1,3 +1,4 @@
+import os
 """ربات هوشمند کافی‌نت دیجی‌تک — نسخه ۴ (ویرایش قیمت، گزارش فروش اکسل، دستیار هوشمند) (تلگرام، بله و روبیکا با یک کد)
 
 مسیر مشتری: منو/جستجو ← اطلاعات و مدارک ← فاکتور (با کد تخفیف و اعتبار معرفی) ← رسید کارت‌به‌کارت ←
@@ -1133,7 +1134,9 @@ def main():
     wizard()
     print(f"\n🔐 کد مدیر: برای مدیر شدن، در هر ربات این را بفرستید:  /setadmin {ADMIN_CODE}\n")
     apis, T = [], C.TOKENS
-    if T.get("telegram"): apis.append(BotAPI("telegram", f"https://api.telegram.org/bot{T['telegram']}/"))
+    on_google = os.path.exists(os.path.expanduser("~/telegram_on_google"))
+    if on_google: print("ℹ️ تلگرام روی گوگل اجرا می‌شود؛ گوشی فقط روبیکا/بله را اجرا می‌کند. (برای برگشت: rm ~/telegram_on_google)")
+    if T.get("telegram") and not on_google: apis.append(BotAPI("telegram", f"https://api.telegram.org/bot{T['telegram']}/"))
     if T.get("bale"): apis.append(BotAPI("bale", f"https://tapi.bale.ai/bot{T['bale']}/"))
     if T.get("rubika"): apis.append(Rubika(T["rubika"]))
     if not apis: return print("هیچ توکنی در config.py وارد نشده.")
